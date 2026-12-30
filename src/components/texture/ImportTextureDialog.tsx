@@ -1,120 +1,144 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FileImage, TriangleAlert } from "lucide-react";
-import { Modal } from "../common/Modal";
-import { Button } from "../common/Button";
-import { Select } from "../common/Select";
-import { CATEGORIES, type CategoryId } from "../../types/texture";
-import { fileSizeBytes } from "../../services/textureService";
+import { FileImage, TriangleAlert, X } from "lucide-react";
+import { translateError } from "../../i18n/errors";
 import { useTranslation } from "../../i18n/useTranslation";
+import { fileSizeBytes } from "../../services/textureService";
+import type { CategoryId } from "../../types/texture";
+import { fileName, textureNameFromPath } from "../../utils/textureName";
+import { Button } from "../common/Button";
+import { DialogActions } from "../common/DialogActions";
+import { IconButton } from "../common/IconButton";
+import { Modal } from "../common/Modal";
+import { CategorySelect } from "./CategorySelect";
+import { TextureNameInput } from "./TextureNameInput";
 
 interface ImportTextureDialogProps {
-  defaultCategory: CategoryId;
-  onConfirm: (category: CategoryId, sourcePath: string) => void;
-  onCancel: () => void;
-  isSubmitting: boolean;
-  error: string | null;
+  initialCategory: CategoryId;
+  /** Importa um arquivo. Se falhar, ele continua na lista com o erro. */
+  onImport: (path: string, category: CategoryId, name: string) => Promise<void>;
+  onClose: () => void;
 }
 
-// Arquivos maiores que isso disparam o aviso "tem certeza?" - imagens de
-// pixel art raramente pesam tanto, geralmente indica algo fora do esperado
-// (foto, textura em alta resolucao, etc).
-const MAX_RECOMMENDED_BYTES = 2 * 1024 * 1024; // 2MB
-
-function formatMb(bytes: number): string {
-  return (bytes / (1024 * 1024)).toFixed(1);
+interface ImportItem {
+  path: string;
+  name: string;
+  isHeavy: boolean;
+  error: unknown;
 }
 
-export function ImportTextureDialog({
-  defaultCategory,
-  onConfirm,
-  onCancel,
-  isSubmitting,
-  error,
-}: ImportTextureDialogProps) {
+/** Acima disso pede confirmacao: pixel art raramente pesa tanto. */
+const HEAVY_BYTES = 2 * 1024 * 1024;
+
+async function toImportItem(path: string): Promise<ImportItem> {
+  // Sem o tamanho, segue sem o aviso.
+  const bytes = await fileSizeBytes(path).catch(() => 0);
+  return { path, name: textureNameFromPath(path), isHeavy: bytes > HEAVY_BYTES, error: null };
+}
+
+export function ImportTextureDialog({ initialCategory, onImport, onClose }: ImportTextureDialogProps) {
   const t = useTranslation();
-  const [category, setCategory] = useState<CategoryId>(defaultCategory);
-  const [sourcePath, setSourcePath] = useState<string | null>(null);
-  const [sourceSizeBytes, setSourceSizeBytes] = useState<number | null>(null);
-  const [acknowledgedOversize, setAcknowledgedOversize] = useState(false);
+  const [category, setCategory] = useState(initialCategory);
+  const [items, setItems] = useState<ImportItem[]>([]);
+  const [acceptsHeavy, setAcceptsHeavy] = useState(false);
+  const [isBusy, setIsBusy] = useState(false);
 
-  const handlePickFile = async () => {
-    const selected = await open({
-      multiple: false,
+  const heavyCount = items.filter((item) => item.isHeavy).length;
+  const canSubmit =
+    items.length > 0 && items.every((item) => item.name) && (heavyCount === 0 || acceptsHeavy) && !isBusy;
+
+  const handlePickFiles = async () => {
+    const paths = await open({
+      multiple: true,
       filters: [{ name: t.texture.pngFilterName, extensions: ["png"] }],
     });
-    if (typeof selected !== "string") return;
+    if (!paths) return;
+    const picked = await Promise.all(paths.map(toImportItem));
+    setItems((prev) => [...prev, ...picked.filter(({ path }) => !prev.some((item) => item.path === path))]);
+    setAcceptsHeavy(false);
+  };
 
-    setSourcePath(selected);
-    setAcknowledgedOversize(false);
-    try {
-      setSourceSizeBytes(await fileSizeBytes(selected));
-    } catch {
-      // Nao bloqueia o fluxo por causa disso - so fica sem o aviso de tamanho.
-      setSourceSizeBytes(null);
+  const removeItem = (path: string) => setItems((prev) => prev.filter((item) => item.path !== path));
+
+  const updateItem = (path: string, changes: Partial<ImportItem>) =>
+    setItems((prev) => prev.map((item) => (item.path === path ? { ...item, ...changes } : item)));
+
+  const handleImport = async () => {
+    if (!canSubmit) return;
+    setIsBusy(true);
+    let failed = 0;
+    for (const { path, name } of items) {
+      try {
+        await onImport(path, category, name);
+        removeItem(path);
+      } catch (error) {
+        failed++;
+        updateItem(path, { error });
+      }
     }
+    setIsBusy(false);
+    if (failed === 0) onClose();
   };
-
-  const isOversized = sourceSizeBytes !== null && sourceSizeBytes > MAX_RECOMMENDED_BYTES;
-  const canSubmit = sourcePath !== null && !isSubmitting && (!isOversized || acknowledgedOversize);
-
-  const handleConfirm = () => {
-    if (canSubmit && sourcePath) onConfirm(category, sourcePath);
-  };
-
-  const fileName = sourcePath?.split(/[/\\]/).pop();
 
   return (
-    <Modal title={t.texture.importDialogTitle} onClose={onCancel}>
+    <Modal title={t.texture.importDialogTitle} onClose={onClose} isBusy={isBusy} widthClassName="w-[28rem]">
       <div className="flex flex-col gap-3">
-        <Select
-          value={category}
-          onChange={(e) => setCategory(e.target.value as CategoryId)}
-          disabled={isSubmitting}
-          options={CATEGORIES.map((c) => ({ value: c.id, label: t.categories[c.id] }))}
-        />
+        <CategorySelect value={category} onChange={setCategory} disabled={isBusy} />
+        <Button onClick={handlePickFiles} disabled={isBusy} className="justify-center">
+          <FileImage size={16} />
+          {t.texture.chooseFilesButton}
+        </Button>
 
-        <button
-          type="button"
-          onClick={handlePickFile}
-          disabled={isSubmitting}
-          className="flex items-center gap-2 h-[34px] px-3 rounded-sm bg-canvas border border-line text-body text-left outline-none focus:border-accent disabled:opacity-60 cursor-pointer"
-        >
-          <FileImage size={16} className="text-muted shrink-0" />
-          <span className={`truncate ${fileName ? "text-ink" : "text-muted"}`}>
-            {fileName ?? t.texture.chooseFileLabel}
-          </span>
-        </button>
+        {items.length > 0 && (
+          <ul className="flex flex-col gap-2 max-h-60 overflow-y-auto">
+            {items.map((item) => (
+              <li key={item.path}>
+                <div className="flex items-center gap-2">
+                  <TextureNameInput
+                    value={item.name}
+                    onChange={(name) => updateItem(item.path, { name, error: null })}
+                    disabled={isBusy}
+                  />
+                  <IconButton
+                    icon={<X size={14} />}
+                    label={t.texture.removeFileLabel(fileName(item.path))}
+                    onClick={() => removeItem(item.path)}
+                    disabled={isBusy}
+                  />
+                </div>
+                {item.error !== null && (
+                  <p className="text-caption text-red-400 mt-1">{translateError(t, item.error)}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
 
-        {isOversized && sourceSizeBytes !== null && (
-          <div className="flex flex-col gap-2 p-3 rounded-sm border border-yellow-500/40 bg-yellow-500/10">
-            <div className="flex items-start gap-2">
-              <TriangleAlert size={16} className="text-yellow-400 shrink-0 mt-0.5" />
-              <p className="text-caption text-yellow-100">
-                {t.texture.oversizeWarning(formatMb(sourceSizeBytes))}
-              </p>
-            </div>
-            <label className="flex items-center gap-2 text-caption text-ink cursor-pointer pl-1">
+        {heavyCount > 0 && (
+          <div className="flex flex-col gap-2 p-3 rounded-sm border border-yellow-500/40 bg-yellow-500/10 text-caption">
+            <p className="flex items-start gap-2 text-yellow-100">
+              <TriangleAlert size={16} className="text-yellow-400 shrink-0" />
+              {t.texture.heavyFilesWarning(heavyCount)}
+            </p>
+            <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
-                checked={acknowledgedOversize}
-                onChange={(e) => setAcknowledgedOversize(e.target.checked)}
-                disabled={isSubmitting}
+                checked={acceptsHeavy}
+                onChange={(e) => setAcceptsHeavy(e.target.checked)}
+                disabled={isBusy}
               />
               {t.texture.oversizeAcknowledge}
             </label>
           </div>
         )}
       </div>
-      {error && <p className="text-caption text-red-400 mt-2">{error}</p>}
-      <div className="flex justify-end gap-button-gap mt-4">
-        <Button variant="secondary" onClick={onCancel} disabled={isSubmitting}>
-          {t.common.cancel}
-        </Button>
-        <Button variant="primary" onClick={handleConfirm} disabled={!canSubmit}>
-          {isSubmitting ? t.texture.importing : t.main.importButton}
-        </Button>
-      </div>
+      <DialogActions
+        confirmLabel={isBusy ? t.texture.importing : t.main.importButton}
+        onConfirm={handleImport}
+        onCancel={onClose}
+        isBusy={isBusy}
+        isDisabled={!canSubmit}
+      />
     </Modal>
   );
 }

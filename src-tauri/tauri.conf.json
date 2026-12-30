@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Pixel Crafting MC",
-  "version": "1.1.0",
+  "version": "../package.json",
   "identifier": "com.pixelcraftingmc",
   "build": {
     "frontendDist": "../dist",
@@ -14,15 +14,16 @@
       {
         "title": "Pixel Crafting MC",
         "width": 1280,
-        "height": 800,
+        "height": 832,
         "minWidth": 960,
-        "minHeight": 600,
+        "minHeight": 632,
         "resizable": true,
-        "fullscreen": false
+        "fullscreen": false,
+        "decorations": false
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost",
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost blob:",
       "assetProtocol": {
         "enable": true,
         "scope": ["**"]

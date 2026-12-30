@@ -1,25 +1,20 @@
 import { useEffect, useState } from "react";
-import { Settings, Plus, FolderOpen, Trash2, Loader2, Pencil } from "lucide-react";
-import { useUIStore } from "../../store/useUIStore";
+import { Loader2, Plus, Settings } from "lucide-react";
+import homeBg from "../../assets/homescreen-bg.webp";
+import { Button } from "../../components/common/Button";
+import { ConfirmDialog } from "../../components/common/ConfirmDialog";
+import { IconButton } from "../../components/common/IconButton";
+import { Notice } from "../../components/common/Notice";
+import { EditProjectDialog } from "../../components/project/EditProjectDialog";
+import { NewProjectDialog } from "../../components/project/NewProjectDialog";
+import { ProjectListItem } from "../../components/project/ProjectListItem";
+import { translateError } from "../../i18n/errors";
+import { useTranslation } from "../../i18n/useTranslation";
+import { createProject, deleteProject, listProjects, openProject } from "../../services/projectService";
 import { useProjectStore } from "../../store/useProjectStore";
 import { useSettingsStore } from "../../store/useSettingsStore";
-import { useTranslation } from "../../i18n/useTranslation";
-import { translateError } from "../../i18n/errors";
-import { IconButton } from "../../components/common/IconButton";
-import { Button } from "../../components/common/Button";
-import { ProjectList } from "../../components/project/ProjectList";
-import { NewProjectDialog } from "../../components/project/NewProjectDialog";
-import { EditProjectDialog } from "../../components/project/EditProjectDialog";
-import type { ProjectManifest, ProjectSummary } from "../../types/project";
-import homeBg from "../../assets/homescreen-bg.webp";
-import {
-  createProject,
-  deleteProject,
-  listProjects,
-  openProject,
-} from "../../services/projectService";
-
-const APP_VERSION = "v1.1";
+import { useUIStore } from "../../store/useUIStore";
+import { MAX_PROJECTS, type ProjectDetails, type ProjectManifest, type ProjectSummary } from "../../types/project";
 
 export function HomeScreen() {
   const t = useTranslation();
@@ -27,218 +22,151 @@ export function HomeScreen() {
   const setActiveProject = useProjectStore((s) => s.setActiveProject);
   const openSettings = useSettingsStore((s) => s.openSettings);
 
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [listError, setListError] = useState<string | null>(null);
-
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-
-  const [showNewProjectDialog, setShowNewProjectDialog] = useState(false);
-  const [isCreating, setIsCreating] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
-
-  // Projeto sendo editado (manifest completo, buscado sob demanda - a
-  // lista so guarda ProjectSummary, sem description). `iconRefreshKey`
-  // forca o ProjectList a remontar os itens e buscar o icone de novo
-  // depois de uma edicao (o icone pode ter mudado no dialogo).
-  const [editingProject, setEditingProject] = useState<ProjectManifest | null>(null);
-  const [showEditProjectDialog, setShowEditProjectDialog] = useState(false);
-  const [isLoadingEditTarget, setIsLoadingEditTarget] = useState(false);
+  const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [editing, setEditing] = useState<ProjectManifest | null>(null);
+  const [deleting, setDeleting] = useState<ProjectSummary | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [iconRefreshKey, setIconRefreshKey] = useState(0);
 
-  // Ao abrir o programa: carregar os projetos existentes automaticamente.
   useEffect(() => {
     let cancelled = false;
-
     listProjects()
-      .then((result) => {
-        if (!cancelled) setProjects(result);
-      })
+      .then((result) => !cancelled && setProjects(result))
       .catch((err) => {
-        if (!cancelled) setListError(translateError(t, err));
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoading(false);
+        if (cancelled) return;
+        setProjects([]);
+        setError(err);
       });
-
     return () => {
       cancelled = true;
     };
   }, []);
 
-  const handleCreateProject = async (name: string) => {
-    setIsCreating(true);
-    setCreateError(null);
+  /** A lista so tem o resumo; abrir e editar precisam do project.json completo. */
+  const withManifest = async (id: string, onLoaded: (manifest: ProjectManifest) => void) => {
+    setError(null);
     try {
-      const created = await createProject(name);
-      setProjects((prev) => [created, ...prev]);
-      setShowNewProjectDialog(false);
+      onLoaded(await openProject(id));
     } catch (err) {
-      setCreateError(translateError(t, err));
-    } finally {
-      setIsCreating(false);
+      setError(err);
     }
   };
 
-  const handleDeleteProject = async () => {
-    if (!selectedId) return;
-    setActionError(null);
-    try {
-      await deleteProject(selectedId);
-      setProjects((prev) => prev.filter((p) => p.id !== selectedId));
-      setSelectedId(null);
-    } catch (err) {
-      setActionError(translateError(t, err));
-    }
-  };
-
-  const handleOpenProject = async (id: string) => {
-    setActionError(null);
-    try {
-      const manifest = await openProject(id);
+  const handleOpen = (id: string) =>
+    withManifest(id, (manifest) => {
       setActiveProject(manifest);
       goTo("main");
-    } catch (err) {
-      setActionError(translateError(t, err));
-    }
+    });
+
+  const handleNewProject = () => {
+    const isFull = (projects?.length ?? 0) >= MAX_PROJECTS;
+    setError(isFull ? { code: "project_limit_reached", params: { max: String(MAX_PROJECTS) } } : null);
+    setIsCreateOpen(!isFull);
   };
 
-  // So busca o manifest completo (tem description, que a lista nao
-  // guarda) - nao navega para a MainScreen nem mexe no activeProject.
-  const handleEditProject = async () => {
-    if (!selectedId) return;
-    setActionError(null);
-    setIsLoadingEditTarget(true);
-    try {
-      const manifest = await openProject(selectedId);
-      setEditingProject(manifest);
-      setShowEditProjectDialog(true);
-    } catch (err) {
-      setActionError(translateError(t, err));
-    } finally {
-      setIsLoadingEditTarget(false);
-    }
+  const handleCreate = async (name: string, details: ProjectDetails, iconPath: string | null) => {
+    const created = await createProject(name, details, iconPath);
+    setProjects((prev) => [created, ...(prev ?? [])]);
+    setIsCreateOpen(false);
   };
 
-  const handleProjectUpdated = (updated: ProjectManifest) => {
+  const handleUpdated = (updated: ProjectManifest) => {
     setProjects((prev) =>
-      prev.map((p) => (p.id === updated.id ? { ...p, updatedAt: updated.updatedAt } : p)),
+      (prev ?? []).map((p) => (p.id === updated.id ? { ...p, mcVersion: updated.mcVersion, updatedAt: updated.updatedAt } : p)),
     );
     setIconRefreshKey((key) => key + 1);
   };
 
+  const handleDelete = async () => {
+    if (!deleting) return;
+    setIsDeleting(true);
+    setError(null);
+    try {
+      await deleteProject(deleting.id);
+      setProjects((prev) => (prev ?? []).filter((p) => p.id !== deleting.id));
+    } catch (err) {
+      setError(err);
+    } finally {
+      setIsDeleting(false);
+      setDeleting(null);
+    }
+  };
+
   return (
     <div
-      className="h-screen flex flex-col bg-canvas"
+      className="relative h-full flex flex-col bg-canvas"
       style={{
         backgroundImage: `linear-gradient(rgba(30,30,30,0.8), rgba(30,30,30,0.8)), url(${homeBg})`,
         backgroundSize: "cover",
         backgroundPosition: "center",
       }}
     >
-      {/* Topo */}
-      <header className="flex items-center justify-between px-panel h-14 border-b border-line shrink-0 bg-canvas">
-        <span className="text-caption text-muted tracking-wide">Pixel Crafting MC</span>
+      {error !== null && <Notice message={translateError(t, error)} onDismiss={() => setError(null)} />}
+      <div className="flex justify-end px-panel pt-2 shrink-0">
         <IconButton icon={<Settings size={18} />} label={t.settings.buttonLabel} onClick={openSettings} />
-      </header>
+      </div>
 
-      {/* Centro */}
-      <main className="flex-1 flex flex-col items-center px-panel py-8 min-h-0 max-w-3xl w-full mx-auto overflow-y-auto">
-        {/* Hero: marca + acao principal, inspirado no concept enviado */}
-        <div className="flex flex-col items-center text-center shrink-0 mb-10">
-          <div className="flex gap-1 mb-4" aria-hidden>
-            <span className="size-3 bg-accent" />
-            <span className="size-3 bg-[#4ADE80]" />
-            <span className="size-3 bg-[#EF4444]" />
+      <main className="flex-1 min-h-0 w-full max-w-3xl mx-auto px-panel pb-6 flex flex-col">
+        <div className="flex-1 flex flex-col items-center justify-center text-center shrink-0 pb-28">
+          <div className="flex gap-1.5 mb-5" aria-hidden>
+            <span className="size-4 bg-accent" />
+            <span className="size-4 bg-[#4ADE80]" />
+            <span className="size-4 bg-[#EF4444]" />
           </div>
-          <h1 className="font-display text-ink text-2xl leading-relaxed">
+          <h1 className="font-display text-ink text-4xl leading-relaxed">
             Pixel Crafting <span className="text-[#4ADE80]">MC</span>
           </h1>
-          <p className="text-body text-muted mt-2 mb-8">{t.home.subtitle}</p>
-          <Button
-            variant="outline"
-            className="h-auto py-4 px-8"
-            onClick={() => {
-              setCreateError(null);
-              setShowNewProjectDialog(true);
-            }}
-          >
-            <Plus size={18} />
+          <p className="text-section-title font-normal text-muted mt-2">{t.home.subtitle}</p>
+        </div>
+
+        <div className="flex justify-end mb-2 shrink-0">
+          <Button variant="primary" onClick={handleNewProject}>
+            <Plus size={16} />
             {t.home.newProjectButton}
           </Button>
         </div>
 
-        {/* Lista de projetos existentes - painel transparente, ainda escuro,
-            para deixar o fundo aparecer por baixo. */}
-        <div className="w-full flex flex-col flex-1 min-h-0">
-          <h2 className="text-caption text-muted tracking-wide mb-2">{t.home.projectsHeading}</h2>
-
-          <div className="flex-1 flex flex-col border border-line rounded-none overflow-hidden min-h-0 bg-panel/50 backdrop-blur-sm">
-            {isLoading ? (
-              <div className="flex-1 flex items-center justify-center gap-2 text-muted text-body">
-                <Loader2 size={16} className="animate-spin" />
-                {t.home.loadingProjects}
-              </div>
-            ) : listError ? (
-              <div className="flex-1 flex items-center justify-center text-red-400 text-body text-center px-4">
-                {listError}
-              </div>
-            ) : (
-              <ProjectList
-                projects={projects}
-                selectedId={selectedId}
-                onSelect={setSelectedId}
-                onOpen={handleOpenProject}
-                newProjectButtonLabel={t.home.newProjectButton}
-                iconRefreshKey={iconRefreshKey}
-              />
-            )}
-          </div>
-
-          {actionError && (
-            <p className="text-caption text-red-400 text-center mt-2">{actionError}</p>
+        <div className="h-73 min-h-0 flex flex-col border border-line bg-panel/50 backdrop-blur-sm">
+          {!projects ? (
+            <div className="flex-1 flex items-center justify-center gap-2 text-muted text-body">
+              <Loader2 size={16} className="animate-spin" />
+              {t.home.loadingProjects}
+            </div>
+          ) : projects.length === 0 ? (
+            <p className="flex-1 flex items-center justify-center px-4 text-center text-muted text-body">
+              {t.project.emptyList(t.home.newProjectButton)}
+            </p>
+          ) : (
+            <ul className="overflow-y-auto divide-y divide-line">
+              {projects.map((project) => (
+                <ProjectListItem
+                  key={project.id}
+                  project={project}
+                  iconRefreshKey={iconRefreshKey}
+                  onOpen={() => handleOpen(project.id)}
+                  onEdit={() => withManifest(project.id, setEditing)}
+                  onDelete={() => setDeleting(project)}
+                />
+              ))}
+            </ul>
           )}
-
-          <div className="flex justify-center gap-button-gap mt-4">
-            <Button
-              variant="ghost"
-              onClick={() => selectedId && handleOpenProject(selectedId)}
-              disabled={!selectedId}
-            >
-              <FolderOpen size={16} />
-              {t.home.openProjectButton}
-            </Button>
-            <Button variant="ghost" onClick={handleEditProject} disabled={!selectedId || isLoadingEditTarget}>
-              <Pencil size={16} />
-              {t.project.editProjectButton}
-            </Button>
-            <Button variant="ghost" onClick={handleDeleteProject} disabled={!selectedId}>
-              <Trash2 size={16} />
-              {t.home.deleteProjectButton}
-            </Button>
-          </div>
         </div>
       </main>
 
-      {/* Rodape */}
-      <footer className="px-panel py-2 border-t border-line shrink-0 bg-canvas">
-        <span className="text-caption text-muted">Pixel Crafting MC — {APP_VERSION}</span>
-      </footer>
-
-      {showNewProjectDialog && (
-        <NewProjectDialog
-          onConfirm={handleCreateProject}
-          onCancel={() => setShowNewProjectDialog(false)}
-          isSubmitting={isCreating}
-          error={createError}
-        />
+      {isCreateOpen && <NewProjectDialog onSubmit={handleCreate} onClose={() => setIsCreateOpen(false)} />}
+      {editing && (
+        <EditProjectDialog project={editing} onClose={() => setEditing(null)} onUpdated={handleUpdated} />
       )}
-      {showEditProjectDialog && editingProject && (
-        <EditProjectDialog
-          project={editingProject}
-          onClose={() => setShowEditProjectDialog(false)}
-          onUpdated={handleProjectUpdated}
+      {deleting && (
+        <ConfirmDialog
+          title={t.home.deleteProjectButton}
+          message={t.home.deleteProjectConfirm(deleting.name)}
+          confirmLabel={t.common.delete}
+          onConfirm={handleDelete}
+          onCancel={() => setDeleting(null)}
+          isBusy={isDeleting}
         />
       )}
     </div>

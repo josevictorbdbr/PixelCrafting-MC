@@ -1,9 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
-
 use super::super::error::AppError;
+use super::super::fs_utils::write_json_atomic;
 use super::palette_model::PaletteManifest;
 
 const PALETTES_FILE_NAME: &str = "palettes.json";
@@ -25,16 +24,7 @@ pub fn read_manifest(project_dir: &Path) -> Result<PaletteManifest, AppError> {
     Ok(serde_json::from_str(&content)?)
 }
 
-/// Grava o manifesto de paletas de forma atomica (arquivo.tmp -> rename),
-/// mesmo padrao usado em project/filesystem.rs e texture/filesystem.rs.
+/// Grava o manifesto de paletas de forma atomica.
 pub fn write_manifest(project_dir: &Path, manifest: &PaletteManifest) -> Result<(), AppError> {
     write_json_atomic(&palettes_path(project_dir), manifest)
-}
-
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), AppError> {
-    let json = serde_json::to_string_pretty(value)?;
-    let tmp_path = path.with_extension("tmp");
-    fs::write(&tmp_path, json)?;
-    fs::rename(&tmp_path, path)?;
-    Ok(())
 }

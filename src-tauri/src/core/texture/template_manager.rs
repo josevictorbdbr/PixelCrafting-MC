@@ -5,7 +5,8 @@ use image::imageops::FilterType;
 use tauri::{path::BaseDirectory, AppHandle, Manager};
 
 use super::super::error::{AppError, EntityKind};
-use super::template_model::{BuiltinTemplateEntry, CustomTemplateEntry, TemplateMeta, TemplatePixels};
+use super::super::fs_utils::write_json_atomic;
+use super::template_model::{BuiltinTemplateEntry, CustomTemplateEntry, TemplateMeta};
 
 const APP_FOLDER_NAME: &str = "Pixel Crafting MC";
 const CUSTOM_TEMPLATES_FOLDER: &str = "Templates";
@@ -59,14 +60,9 @@ impl TemplateManager {
         Ok(serde_json::from_str(&raw).unwrap_or_default())
     }
 
-    /// Escrita atomica (tmp + rename), mesmo padrao do resto do app.
     fn write_hidden_builtin(app: &AppHandle, ids: &[String]) -> Result<(), AppError> {
         let path = Self::hidden_builtin_path(app)?;
-        let raw = serde_json::to_string_pretty(ids)?;
-        let tmp_path = path.with_extension("tmp");
-        fs::write(&tmp_path, raw)?;
-        fs::rename(&tmp_path, &path)?;
-        Ok(())
+        write_json_atomic(&path, ids)
     }
 
     fn read_custom_manifest(app: &AppHandle) -> Result<Vec<CustomTemplateEntry>, AppError> {
@@ -78,14 +74,9 @@ impl TemplateManager {
         Ok(serde_json::from_str(&raw).unwrap_or_default())
     }
 
-    /// Escrita atomica (tmp + rename), mesmo padrao do resto do app.
     fn write_custom_manifest(app: &AppHandle, entries: &[CustomTemplateEntry]) -> Result<(), AppError> {
         let path = Self::custom_manifest_path(app)?;
-        let raw = serde_json::to_string_pretty(entries)?;
-        let tmp_path = path.with_extension("tmp");
-        fs::write(&tmp_path, raw)?;
-        fs::rename(&tmp_path, &path)?;
-        Ok(())
+        write_json_atomic(&path, entries)
     }
 
     fn read_builtin_manifest(app: &AppHandle) -> Result<Vec<BuiltinTemplateEntry>, AppError> {
@@ -109,7 +100,13 @@ impl TemplateManager {
             if hidden.contains(&entry.id) {
                 continue;
             }
-            let (width, height) = image::image_dimensions(dir.join(&entry.file))?;
+            let (width, height) = match image::image_dimensions(dir.join(&entry.file)) {
+                Ok(size) => size,
+                Err(err) => {
+                    log::warn!("Ignorando template embutido {}: {err}", entry.id);
+                    continue;
+                }
+            };
             metas.push(TemplateMeta {
                 id: entry.id.clone(),
                 name: entry.id,
@@ -141,7 +138,7 @@ impl TemplateManager {
         id: &str,
         target_width: u32,
         target_height: u32,
-    ) -> Result<TemplatePixels, AppError> {
+    ) -> Result<Vec<u8>, AppError> {
         let path = Self::resolve_png_path(app, id)?;
         let img = image::open(&path)?.to_rgba8();
 
@@ -151,11 +148,7 @@ impl TemplateManager {
             image::imageops::resize(&img, target_width, target_height, FilterType::Nearest)
         };
 
-        Ok(TemplatePixels {
-            width: target_width,
-            height: target_height,
-            pixels: resized.into_raw(),
-        })
+        Ok(resized.into_raw())
     }
 
     /// Caminho do PNG de um template, embutido ou custom, pela `id`.
@@ -242,5 +235,14 @@ impl TemplateManager {
             Self::write_hidden_builtin(app, &hidden)?;
         }
         Ok(())
+    }
+
+    pub fn has_hidden_builtin(app: &AppHandle) -> Result<bool, AppError> {
+        Ok(!Self::read_hidden_builtin(app)?.is_empty())
+    }
+
+    /// Volta a mostrar todos os templates embutidos ocultados.
+    pub fn restore_builtin(app: &AppHandle) -> Result<(), AppError> {
+        Self::write_hidden_builtin(app, &[])
     }
 }

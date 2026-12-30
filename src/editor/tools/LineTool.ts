@@ -1,28 +1,11 @@
-import type { Tool, ToolContext } from "./Tool";
 import { drawLine } from "./geometry";
+import { ShapeTool } from "./ShapeTool";
+import type { ToolContext } from "./Tool";
 
-export class LineTool implements Tool {
+export class LineTool extends ShapeTool {
   id = "line";
-  private start: { x: number; y: number } | null = null;
-  private before: ImageData | null = null;
 
-  onPointerDown(x: number, y: number, ctx: ToolContext): void {
-    this.start = { x, y };
-    this.before = ctx.canvas.snapshot();
-    drawLine(ctx.canvas, x, y, x, y, ctx.color);
-  }
-
-  onPointerMove(x: number, y: number, ctx: ToolContext): void {
-    if (!this.start || !this.before) return;
-    ctx.canvas.restore(this.before);
-    drawLine(ctx.canvas, this.start.x, this.start.y, x, y, ctx.color);
-  }
-
-  onPointerUp(x: number, y: number, ctx: ToolContext): void {
-    if (!this.start || !this.before) return;
-    ctx.canvas.restore(this.before);
-    drawLine(ctx.canvas, this.start.x, this.start.y, x, y, ctx.color);
-    this.start = null;
-    this.before = null;
+  protected draw(ctx: ToolContext, x0: number, y0: number, x1: number, y1: number): void {
+    drawLine(ctx.canvas, x0, y0, x1, y1, ctx.options.brushSize, ctx.color);
   }
 }

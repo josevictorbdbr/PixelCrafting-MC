@@ -1,287 +1,235 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Plus, Upload, Search, Settings, Loader2, Pencil, Download, Trash2 } from "lucide-react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { useUIStore } from "../../store/useUIStore";
-import { useProjectStore } from "../../store/useProjectStore";
-import { useEditorStore } from "../../store/useEditorStore";
-import { useSettingsStore } from "../../store/useSettingsStore";
-import { useTranslation } from "../../i18n/useTranslation";
-import { translateError } from "../../i18n/errors";
+import { ArrowLeft, Loader2, Pencil, Search, Settings, Upload } from "lucide-react";
 import { Button } from "../../components/common/Button";
+import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { IconButton } from "../../components/common/IconButton";
-import { CategorySidebar } from "../../components/texture/CategorySidebar";
-import { CategorySection } from "../../components/texture/CategorySection";
-import { NewTextureDialog } from "../../components/texture/NewTextureDialog";
-import { ImportTextureDialog } from "../../components/texture/ImportTextureDialog";
+import { Notice } from "../../components/common/Notice";
+import { TextInput } from "../../components/common/TextInput";
 import { EditProjectDialog } from "../../components/project/EditProjectDialog";
 import { ExportProjectDialog } from "../../components/project/ExportProjectDialog";
-import { CATEGORIES, type CategoryId, type TextureSummary } from "../../types/texture";
+import { CategorySection } from "../../components/texture/CategorySection";
+import { CategorySidebar } from "../../components/texture/CategorySidebar";
+import { ImportTextureDialog } from "../../components/texture/ImportTextureDialog";
+import { TextureActionBar } from "../../components/texture/TextureActionBar";
+import { TextureFormDialog } from "../../components/texture/TextureFormDialog";
+import { useCurrentCategory } from "../../hooks/useCurrentCategory";
+import { translateError } from "../../i18n/errors";
+import { useTranslation } from "../../i18n/useTranslation";
 import {
   createTexture,
   deleteTexture,
   exportTexture,
   importTexture,
   listTextures,
+  renameTexture,
 } from "../../services/textureService";
+import { useEditorStore } from "../../store/useEditorStore";
+import { useProjectStore } from "../../store/useProjectStore";
+import { useSettingsStore } from "../../store/useSettingsStore";
+import { useUIStore } from "../../store/useUIStore";
+import type { ProjectManifest } from "../../types/project";
+import { CATEGORIES, textureKey, type CategoryId, type TextureSummary } from "../../types/texture";
+import { fileName, toTextureName } from "../../utils/textureName";
+
+type OpenDialog = "create" | "import" | "rename" | "delete" | "editProject" | "exportProject" | null;
 
 export function MainScreen() {
+  const goTo = useUIStore((s) => s.goTo);
+  const project = useProjectStore((s) => s.activeProject);
+
+  useEffect(() => {
+    if (!project) goTo("home");
+  }, [project, goTo]);
+
+  return project && <Library project={project} />;
+}
+
+function Library({ project }: { project: ProjectManifest }) {
   const t = useTranslation();
   const goTo = useUIStore((s) => s.goTo);
-  const activeProject = useProjectStore((s) => s.activeProject);
   const setActiveProject = useProjectStore((s) => s.setActiveProject);
   const clearActiveProject = useProjectStore((s) => s.clearActiveProject);
   const openTextureInEditor = useEditorStore((s) => s.openTexture);
   const openSettings = useSettingsStore((s) => s.openSettings);
 
-  const [textures, setTextures] = useState<TextureSummary[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [listError, setListError] = useState<string | null>(null);
-
-  // Textura selecionada com 1 clique na grade - as acoes (editar/exportar/
-  // excluir) ficam na barra de cima, a esquerda de "Nova Textura", em vez
-  // de botoes em cima da miniatura (risco de excluir sem querer).
-  const [selectedTexture, setSelectedTexture] = useState<TextureSummary | null>(null);
-
+  const [textures, setTextures] = useState<TextureSummary[] | null>(null);
+  const [skippedFiles, setSkippedFiles] = useState<string[]>([]);
+  const [error, setError] = useState<unknown>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [pendingScroll, setPendingScroll] = useState<CategoryId | null>(null);
-  const sectionRefs = useRef<Partial<Record<CategoryId, HTMLDivElement | null>>>({});
+  const [dialog, setDialog] = useState<OpenDialog>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
-  const [showNewDialog, setShowNewDialog] = useState(false);
-  const [showImportDialog, setShowImportDialog] = useState(false);
-  const [showEditProjectDialog, setShowEditProjectDialog] = useState(false);
-  const [showExportProjectDialog, setShowExportProjectDialog] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [dialogError, setDialogError] = useState<string | null>(null);
+  const sectionRefs = useRef<Partial<Record<CategoryId, HTMLElement | null>>>({});
+  const { current, select, followScroll, handleScroll } = useCurrentCategory(sectionRefs);
 
   useEffect(() => {
-    if (!activeProject) goTo("home");
-  }, [activeProject, goTo]);
-
-  useEffect(() => {
-    if (!activeProject) return;
     let cancelled = false;
-
-    listTextures(activeProject.id)
+    listTextures(project.id)
       .then((result) => {
-        if (!cancelled) setTextures(result);
+        if (cancelled) return;
+        setTextures(result.textures);
+        setSkippedFiles(result.skippedFiles);
       })
       .catch((err) => {
-        if (!cancelled) setListError(translateError(t, err));
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoading(false);
+        if (cancelled) return;
+        setTextures([]);
+        setError(err);
       });
-
     return () => {
       cancelled = true;
     };
-  }, [activeProject]);
+  }, [project.id]);
 
-  // Se a textura selecionada sumir da lista (ex: foi excluida), limpa a selecao.
-  useEffect(() => {
-    if (
-      selectedTexture &&
-      !textures.some((tex) => tex.category === selectedTexture.category && tex.name === selectedTexture.name)
-    ) {
-      setSelectedTexture(null);
-    }
-  }, [textures, selectedTexture]);
+  const all = textures ?? [];
+  const selected = all.find((texture) => textureKey(texture) === selectedKey) ?? null;
+  const query = searchQuery.trim().toLowerCase();
+  const sections = CATEGORIES.map(({ id }) => ({
+    id,
+    textures: all.filter((texture) => texture.category === id && texture.name.toLowerCase().includes(query)),
+  }));
+  const visibleSections = query ? sections.filter((section) => section.textures.length > 0) : sections;
+  const counts = Object.fromEntries(sections.map(({ id, textures }) => [id, textures.length])) as Record<
+    CategoryId,
+    number
+  >;
 
-  useEffect(() => {
-    if (pendingScroll && sectionRefs.current[pendingScroll]) {
-      sectionRefs.current[pendingScroll]?.scrollIntoView({ behavior: "smooth", block: "start" });
-      setPendingScroll(null);
-    }
-  }, [pendingScroll, searchQuery]);
-
-  if (!activeProject) return null;
-
-  const handleBack = () => {
-    clearActiveProject();
-    goTo("home");
+  /** Troca `previous` (se houver) por `next` e deixa a nova selecionada. */
+  const putTexture = (next: TextureSummary, previous?: TextureSummary) => {
+    setTextures((prev) =>
+      [...(prev ?? []).filter((texture) => texture !== previous), next].sort((a, b) => a.name.localeCompare(b.name)),
+    );
+    setSelectedKey(textureKey(next));
   };
 
-  const handleSelectCategory = (categoryId: CategoryId) => {
-    if (searchQuery) {
-      setSearchQuery("");
-      setPendingScroll(categoryId);
-    } else {
-      sectionRefs.current[categoryId]?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+  const closeDialog = () => setDialog(null);
+
+  const handleSelectCategory = (category: CategoryId) => {
+    select(category);
+    sectionRefs.current[category]?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const handleOpenTexture = (texture: TextureSummary) => {
+  const handleOpen = (texture: TextureSummary) => {
     openTextureInEditor(texture);
     goTo("editor");
   };
 
-  const handleDeleteTexture = async (texture: TextureSummary) => {
-    setListError(null);
+  const handleExport = async () => {
+    if (!selected) return;
+    setError(null);
     try {
-      await deleteTexture(activeProject.id, texture.category, texture.name);
-      setTextures((prev) =>
-        prev.filter((tex) => !(tex.category === texture.category && tex.name === texture.name)),
-      );
-      setSelectedTexture((prev) =>
-        prev && prev.category === texture.category && prev.name === texture.name ? null : prev,
-      );
+      const destination = await save({
+        defaultPath: `${fileName(selected.name)}.png`,
+        filters: [{ name: t.texture.pngFilterName, extensions: ["png"] }],
+      });
+      if (destination) await exportTexture(project.id, selected.category, selected.name, destination);
     } catch (err) {
-      setListError(translateError(t, err));
+      setError(err);
     }
   };
 
-  const handleExportTexture = async (texture: TextureSummary) => {
-    const destination = await save({
-      defaultPath: `${texture.name}.png`,
-      filters: [{ name: t.texture.pngFilterName, extensions: ["png"] }],
-    });
-    if (!destination) return;
-
+  const handleDelete = async () => {
+    if (!selected) return;
+    setIsDeleting(true);
+    setError(null);
     try {
-      await exportTexture(activeProject.id, texture.category, texture.name, destination);
+      await deleteTexture(project.id, selected.category, selected.name);
+      setTextures((prev) => (prev ?? []).filter((texture) => texture !== selected));
     } catch (err) {
-      window.alert(translateError(t, err));
-    }
-  };
-
-  const handleCreateTexture = async (name: string, category: CategoryId) => {
-    setIsSubmitting(true);
-    setDialogError(null);
-    try {
-      const created = await createTexture(activeProject.id, category, name);
-      setTextures((prev) => [...prev, created]);
-      setShowNewDialog(false);
-    } catch (err) {
-      setDialogError(translateError(t, err));
+      setError(err);
     } finally {
-      setIsSubmitting(false);
+      setIsDeleting(false);
+      closeDialog();
     }
   };
-
-  const handleImportTexture = async (category: CategoryId, sourcePath: string) => {
-    setIsSubmitting(true);
-    setDialogError(null);
-    try {
-      const imported = await importTexture(activeProject.id, category, sourcePath);
-      setTextures((prev) => [...prev, imported]);
-      setShowImportDialog(false);
-    } catch (err) {
-      setDialogError(translateError(t, err));
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const query = searchQuery.trim().toLowerCase();
-  const isSearching = query.length > 0;
-
-  const visibleCategories = CATEGORIES.map((category) => {
-    const allInCategory = textures.filter((t) => t.category === category.id);
-    const filtered = isSearching
-      ? allInCategory.filter((t) => t.name.toLowerCase().includes(query))
-      : allInCategory;
-    return { category, textures: filtered };
-  }).filter(({ textures: t }) => !isSearching || t.length > 0);
 
   return (
-    <div className="h-screen flex flex-col bg-canvas">
-      <header className="flex items-center justify-between gap-4 px-panel h-14 border-b border-line shrink-0">
+    <div className="h-full flex flex-col bg-canvas">
+      <header className="flex items-center justify-between gap-4 px-panel h-12 border-b border-line shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <IconButton icon={<ArrowLeft size={18} />} label={t.main.backToProjects} onClick={handleBack} />
-          <h1 className="text-section-title text-ink truncate">{activeProject.name}</h1>
+          <IconButton
+            icon={<ArrowLeft size={18} />}
+            label={t.main.backToProjects}
+            onClick={() => {
+              clearActiveProject();
+              goTo("home");
+            }}
+          />
+          <h1 className="text-section-title text-ink truncate">{project.name}</h1>
+          <span className="text-caption text-muted shrink-0">Minecraft {project.mcVersion}</span>
           <IconButton
             icon={<Pencil size={14} />}
             label={t.project.editProjectButton}
-            onClick={() => setShowEditProjectDialog(true)}
-          />
-          <IconButton
-            icon={<Upload size={14} />}
-            label={t.export.exportProjectButton}
-            onClick={() => setShowExportProjectDialog(true)}
+            onClick={() => setDialog("editProject")}
           />
         </div>
-
-        <div className="flex items-center gap-button-gap shrink-0">
-          {selectedTexture && (
-            <div className="flex items-center gap-button-gap pr-2 mr-1 border-r border-line">
-              <Button variant="outline" onClick={() => handleOpenTexture(selectedTexture)}>
-                <Pencil size={16} />
-                {t.texture.editTextureButton}
-              </Button>
-              <Button variant="outline" onClick={() => handleExportTexture(selectedTexture)}>
-                <Upload size={16} />
-                {t.texture.exportTextureButton}
-              </Button>
-              <Button variant="danger" onClick={() => handleDeleteTexture(selectedTexture)}>
-                <Trash2 size={16} />
-                {t.texture.deleteTextureButton}
-              </Button>
-            </div>
-          )}
-
-          <Button
-            variant="outline"
-            onClick={() => {
-              setDialogError(null);
-              setShowNewDialog(true);
-            }}
-          >
-            <Plus size={16} />
-            {t.main.newTextureButton}
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setDialogError(null);
-              setShowImportDialog(true);
-            }}
-          >
-            <Download size={16} />
-            {t.main.importButton}
-          </Button>
-          <div className="relative">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-            <input
-              type="text"
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="relative w-48">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+            <TextInput
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.main.searchPlaceholder}
-              className="h-[34px] w-40 pl-9 pr-3 rounded-sm bg-panel border border-line text-ink text-body outline-none focus:border-accent"
+              aria-label={t.main.searchPlaceholder}
+              className="pl-9"
             />
           </div>
+          <Button onClick={() => setDialog("exportProject")}>
+            <Upload size={16} />
+            {t.export.exportProjectButton}
+          </Button>
           <IconButton icon={<Settings size={18} />} label={t.settings.buttonLabel} onClick={openSettings} />
         </div>
       </header>
 
-      <div className="flex-1 flex min-h-0">
-        <CategorySidebar onSelect={handleSelectCategory} />
+      <TextureActionBar
+        selected={selected}
+        onCreate={() => setDialog("create")}
+        onImport={() => setDialog("import")}
+        onEdit={() => selected && handleOpen(selected)}
+        onRename={() => setDialog("rename")}
+        onExport={handleExport}
+        onDelete={() => setDialog("delete")}
+      />
+      {error !== null && <Notice message={translateError(t, error)} onDismiss={() => setError(null)} />}
+      {skippedFiles.length > 0 && (
+        <Notice
+          tone="warning"
+          message={t.main.skippedFiles(skippedFiles.join(", "))}
+          onDismiss={() => setSkippedFiles([])}
+        />
+      )}
 
+      <div className="flex-1 flex min-h-0">
+        <CategorySidebar current={current} counts={counts} onSelect={handleSelectCategory} />
         <div
           className="flex-1 overflow-y-auto p-panel bg-panel"
-          onClick={() => setSelectedTexture(null)}
+          onClick={() => setSelectedKey(null)}
+          onWheel={followScroll}
+          onPointerDown={followScroll}
+          onScroll={(e) => handleScroll(e.currentTarget)}
         >
-          {isLoading ? (
+          {!textures ? (
             <div className="flex items-center justify-center gap-2 text-muted text-body py-12">
               <Loader2 size={16} className="animate-spin" />
               {t.main.loadingTextures}
             </div>
-          ) : listError ? (
-            <p className="text-body text-red-400">{listError}</p>
-          ) : isSearching && visibleCategories.length === 0 ? (
+          ) : visibleSections.length === 0 ? (
             <p className="text-body text-muted">{t.main.noResultsFor(searchQuery)}</p>
           ) : (
             <div className="flex flex-col gap-8">
-              {visibleCategories.map(({ category, textures: categoryTextures }) => (
+              {visibleSections.map((section) => (
                 <CategorySection
-                  key={category.id}
-                  ref={(el) => {
-                    sectionRefs.current[category.id] = el;
+                  key={section.id}
+                  ref={(element) => {
+                    sectionRefs.current[section.id] = element;
                   }}
-                  label={t.categories[category.id]}
-                  textures={categoryTextures}
-                  selectedTexture={selectedTexture}
-                  onSelectTexture={setSelectedTexture}
-                  onOpenTexture={handleOpenTexture}
+                  category={section.id}
+                  textures={section.textures}
+                  selectedKey={selectedKey}
+                  onSelect={(texture) => setSelectedKey(textureKey(texture))}
+                  onOpen={handleOpen}
                 />
               ))}
             </div>
@@ -289,34 +237,58 @@ export function MainScreen() {
         </div>
       </div>
 
-      {showNewDialog && (
-        <NewTextureDialog
-          defaultCategory="blocks"
-          onConfirm={handleCreateTexture}
-          onCancel={() => setShowNewDialog(false)}
-          isSubmitting={isSubmitting}
-          error={dialogError}
+      {dialog === "create" && (
+        <TextureFormDialog
+          projectId={project.id}
+          title={t.texture.newTextureDialogTitle}
+          confirmLabel={t.common.create}
+          busyLabel={t.common.creating}
+          initialCategory={current}
+          packResolution={project.resolution}
+          onSubmit={async (name, category, size) => {
+            putTexture(await createTexture(project.id, category, name, size));
+            closeDialog();
+          }}
+          onClose={closeDialog}
         />
       )}
-      {showImportDialog && (
+      {dialog === "rename" && selected && (
+        <TextureFormDialog
+          projectId={project.id}
+          title={t.texture.renameDialogTitle}
+          confirmLabel={t.common.save}
+          busyLabel={t.common.saving}
+          initialName={toTextureName(selected.name)}
+          initialCategory={selected.category}
+          note={t.texture.nameRulesNote}
+          onSubmit={async (name, category) => {
+            putTexture(await renameTexture(project.id, selected, category, name), selected);
+            closeDialog();
+          }}
+          onClose={closeDialog}
+        />
+      )}
+      {dialog === "import" && (
         <ImportTextureDialog
-          defaultCategory="blocks"
-          onConfirm={handleImportTexture}
-          onCancel={() => setShowImportDialog(false)}
-          isSubmitting={isSubmitting}
-          error={dialogError}
+          initialCategory={current}
+          onImport={async (path, category, name) => putTexture(await importTexture(project.id, category, path, name))}
+          onClose={closeDialog}
         />
       )}
-      {showEditProjectDialog && (
-        <EditProjectDialog
-          project={activeProject}
-          onClose={() => setShowEditProjectDialog(false)}
-          onUpdated={setActiveProject}
+      {dialog === "delete" && selected && (
+        <ConfirmDialog
+          title={t.texture.deleteDialogTitle}
+          message={t.texture.deleteConfirm(selected.name)}
+          confirmLabel={t.common.delete}
+          onConfirm={handleDelete}
+          onCancel={closeDialog}
+          isBusy={isDeleting}
         />
       )}
-      {showExportProjectDialog && (
-        <ExportProjectDialog project={activeProject} onClose={() => setShowExportProjectDialog(false)} />
+      {dialog === "editProject" && (
+        <EditProjectDialog project={project} onClose={closeDialog} onUpdated={setActiveProject} />
       )}
+      {dialog === "exportProject" && <ExportProjectDialog project={project} onClose={closeDialog} />}
     </div>
   );
 }

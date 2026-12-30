@@ -33,7 +33,13 @@ pub fn validate_name(
         });
     }
 
-    let bare_name = name.trim_end_matches('.');
+    // O Windows descarta o ponto final, entao "a." e "a" seriam a mesma pasta.
+    if name.ends_with('.') {
+        return Err(AppError::NameEndsWithDot { entity });
+    }
+
+    // "con.txt" tambem e reservado: vale o trecho antes do primeiro ponto.
+    let bare_name = name.split('.').next().unwrap_or(name);
     if RESERVED_NAMES
         .iter()
         .any(|reserved| reserved.eq_ignore_ascii_case(bare_name))
@@ -47,4 +53,53 @@ pub fn validate_name(
     }
 
     Ok(())
+}
+
+/// Caracteres aceitos pelo Minecraft em nomes de arquivo de um resource pack.
+pub fn is_minecraft_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.'))
+}
+
+/// Como `is_minecraft_name`, mas aceita subpastas (`bat/bat`).
+pub fn is_minecraft_path(name: &str) -> bool {
+    name.split('/').all(is_minecraft_name)
+}
+
+/// Regras de `validate_name` mais as do Minecraft, em cada parte de um nome
+/// com subpastas. So vale para nomes novos: texturas antigas continuam
+/// abrindo com o nome que ja tem.
+pub fn validate_texture_name(name: &str, existing_names: &[String]) -> Result<(), AppError> {
+    for part in name.split('/') {
+        validate_name(part, &[], EntityKind::Texture)?;
+        if !is_minecraft_name(part) {
+            return Err(AppError::NameNotMinecraft);
+        }
+    }
+    if existing_names.iter().any(|existing| existing == name) {
+        return Err(AppError::AlreadyExists { entity: EntityKind::Texture, name: name.to_string() });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_names_windows_or_minecraft_would_change() {
+        for name in ["", " a", "a.", "Ruby", "ruby block", "maçã", "con", "con.old", "a//b", "/a", "a/", "../a", ".."] {
+            assert!(validate_texture_name(name, &[]).is_err(), "{name}");
+        }
+        assert!(validate_texture_name("ruby_block-2.old", &[]).is_ok());
+        assert!(validate_texture_name("bat/bat", &["bat".into()]).is_ok());
+        assert!(validate_texture_name("ruby", &["ruby".into()]).is_err());
+    }
+
+    #[test]
+    fn project_names_keep_spaces_and_accents() {
+        assert!(validate_name("Meu Projeto É", &[], EntityKind::Project).is_ok());
+    }
 }

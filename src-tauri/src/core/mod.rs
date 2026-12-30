@@ -1,5 +1,7 @@
 pub mod error;
+pub mod fs_utils;
 pub mod export;
+pub mod minecraft;
 pub mod project;
 pub mod settings;
 pub mod texture;

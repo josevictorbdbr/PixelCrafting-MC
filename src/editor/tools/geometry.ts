@@ -1,34 +1,75 @@
-import type { PixelCanvas, RGBA } from "../canvas/PixelCanvas";
+import { TRANSPARENT, type PixelCanvas, type PixelClip, type RGBA } from "../canvas/PixelCanvas";
+import { cropPixels } from "../canvas/pixelDiff";
 import type { SelectionRect } from "./Tool";
 
-/** Selecao ativa, ou a textura inteira se nao houver nenhuma. */
-export function regionOrWhole(canvas: PixelCanvas, selection: SelectionRect | null): SelectionRect {
-  return selection ?? { x0: 0, y0: 0, x1: canvas.width - 1, y1: canvas.height - 1 };
+interface Size {
+  width: number;
+  height: number;
 }
 
-/**
- * Pinta um quadrado de lado `size` centralizado em (cx, cy). Fora dos
- * limites da textura e simplesmente ignorado (setPixel ja faz bounds
- * check). size=1 pinta so o pixel (cx, cy) - mesmo comportamento de
- * antes do pincel ter tamanho variavel.
- */
-export function paintBrush(canvas: PixelCanvas, cx: number, cy: number, size: number, color: RGBA): void {
-  const before = -Math.floor((size - 1) / 2);
-  const after = Math.ceil((size - 1) / 2);
-  for (let dy = before; dy <= after; dy++) {
-    for (let dx = before; dx <= after; dx++) {
-      canvas.setPixel(cx + dx, cy + dy, color);
+/** Retangulo entre dois pontos, em qualquer ordem. */
+export function toRect(x0: number, y0: number, x1: number, y1: number): SelectionRect {
+  return { x0: Math.min(x0, x1), y0: Math.min(y0, y1), x1: Math.max(x0, x1), y1: Math.max(y0, y1) };
+}
+
+/** Parte do retangulo dentro da textura, ou null se ele estiver todo fora. */
+export function clampRect(rect: SelectionRect, { width, height }: Size): SelectionRect | null {
+  const x0 = Math.max(0, rect.x0);
+  const y0 = Math.max(0, rect.y0);
+  const x1 = Math.min(width - 1, rect.x1);
+  const y1 = Math.min(height - 1, rect.y1);
+  return x0 > x1 || y0 > y1 ? null : { x0, y0, x1, y1 };
+}
+
+/** Selecao ativa, ou a textura inteira se nao houver nenhuma. */
+export function regionOrWhole(canvas: Size, selection: SelectionRect | null): SelectionRect {
+  const whole = { x0: 0, y0: 0, x1: canvas.width - 1, y1: canvas.height - 1 };
+  return (selection && clampRect(selection, canvas)) ?? whole;
+}
+
+export function clipRect(clip: PixelClip, x: number, y: number): SelectionRect {
+  return { x0: x, y0: y, x1: x + clip.width - 1, y1: y + clip.height - 1 };
+}
+
+export function copyRegion(canvas: PixelCanvas, { x0, y0, x1, y1 }: SelectionRect): PixelClip {
+  return cropPixels(canvas.pixels, canvas.width, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+}
+
+export function clearRegion(canvas: PixelCanvas, rect: SelectionRect): void {
+  fillRect(canvas, rect, TRANSPARENT);
+}
+
+/** Desenha um recorte sem apagar o que esta sob os pixels vazios dele. */
+export function drawClip(canvas: PixelCanvas, clip: PixelClip, left: number, top: number): void {
+  for (let y = 0; y < clip.height; y++) {
+    for (let x = 0; x < clip.width; x++) {
+      const i = (y * clip.width + x) * 4;
+      const [r, g, b, a] = clip.data.subarray(i, i + 4);
+      if (a > 0) canvas.setPixel(left + x, top + y, [r, g, b, a]);
     }
   }
 }
 
-/** Algoritmo de Bresenham - padrao para linhas em pixel art. */
+/** Primeiro pixel do pincel em relacao ao cursor (em tamanho par, sobra para a direita/baixo). */
+export function brushOffset(size: number): number {
+  return -Math.floor((size - 1) / 2);
+}
+
+/** Pinta um quadrado de lado `size` centrado no ponto. */
+export function paintBrush(canvas: PixelCanvas, cx: number, cy: number, size: number, color: RGBA): void {
+  const x0 = cx + brushOffset(size);
+  const y0 = cy + brushOffset(size);
+  fillRect(canvas, { x0, y0, x1: x0 + size - 1, y1: y0 + size - 1 }, color);
+}
+
+/** Linha de Bresenham com a espessura do pincel. */
 export function drawLine(
   canvas: PixelCanvas,
   x0: number,
   y0: number,
   x1: number,
   y1: number,
+  size: number,
   color: RGBA,
 ): void {
   const dx = Math.abs(x1 - x0);
@@ -40,7 +81,7 @@ export function drawLine(
   let y = y0;
 
   for (;;) {
-    canvas.setPixel(x, y, color);
+    paintBrush(canvas, x, y, size, color);
     if (x === x1 && y === y1) break;
     const e2 = 2 * err;
     if (e2 > -dy) {
@@ -54,27 +95,30 @@ export function drawLine(
   }
 }
 
-/** Contorno de retangulo entre dois pontos (nao preenchido). */
-export function drawRectOutline(
+/** Retangulo cheio, ou so o contorno. A espessura cresce para dentro. */
+export function drawRectangle(
   canvas: PixelCanvas,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
+  rect: SelectionRect,
+  size: number,
+  filled: boolean,
   color: RGBA,
 ): void {
-  const left = Math.min(x0, x1);
-  const right = Math.max(x0, x1);
-  const top = Math.min(y0, y1);
-  const bottom = Math.max(y0, y1);
-
-  for (let x = left; x <= right; x++) {
-    canvas.setPixel(x, top, color);
-    canvas.setPixel(x, bottom, color);
+  const { x0, y0, x1, y1 } = rect;
+  if (filled || size * 2 > Math.min(x1 - x0, y1 - y0)) {
+    fillRect(canvas, rect, color);
+    return;
   }
-  for (let y = top; y <= bottom; y++) {
-    canvas.setPixel(left, y, color);
-    canvas.setPixel(right, y, color);
+  fillRect(canvas, { x0, y0, x1, y1: y0 + size - 1 }, color);
+  fillRect(canvas, { x0, y0: y1 - size + 1, x1, y1 }, color);
+  fillRect(canvas, { x0, y0, x1: x0 + size - 1, y1 }, color);
+  fillRect(canvas, { x0: x1 - size + 1, y0, x1, y1 }, color);
+}
+
+function fillRect(canvas: PixelCanvas, rect: SelectionRect, color: RGBA): void {
+  const inside = clampRect(rect, canvas);
+  if (!inside) return;
+  for (let y = inside.y0; y <= inside.y1; y++) {
+    for (let x = inside.x0; x <= inside.x1; x++) canvas.setPixel(x, y, color);
   }
 }
 
@@ -112,13 +156,7 @@ export function mirrorVertical(canvas: PixelCanvas, region: SelectionRect): void
   }
 }
 
-/**
- * Rotaciona uma regiao quadrada 90 graus (sentido horario), em memoria
- * temporaria (senao um pixel poderia ser lido depois de ja ter sido
- * sobrescrito). So funciona se a regiao for quadrada - largura e altura
- * mudariam de lugar numa regiao retangular, o que nao cabe no mesmo
- * espaco sem redimensionar a textura (fora do escopo desta etapa).
- */
+/** Gira uma regiao 90 graus (horario). Devolve false se ela nao for quadrada. */
 export function rotateRegion90(canvas: PixelCanvas, region: SelectionRect): boolean {
   const { x0, y0, x1, y1 } = region;
   const size = x1 - x0 + 1;

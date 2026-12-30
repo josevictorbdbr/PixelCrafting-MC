@@ -11,16 +11,7 @@ import { MirrorHorizontalTool } from "./MirrorHorizontalTool";
 import { MirrorVerticalTool } from "./MirrorVerticalTool";
 import { RotateTool } from "./RotateTool";
 
-/**
- * Registro central de ferramentas.
- * Ferramenta nova = 1 arquivo + 1 linha de registro aqui, sem tocar em
- * Canvas, HistoryManager ou UI.
- *
- * Etapa 6a: Lapis, Borracha. Etapa 6b: Balde, Conta-gotas, Selecao.
- * Etapa 6c: Linha, Retangulo, Espelhos, Rotacionar - todas as 10
- * ferramentas da v1 registradas.
- * Etapa 6d: Mover Selecao.
- */
+/** Ferramenta nova = 1 arquivo + 1 registro aqui. */
 class ToolRegistryImpl {
   private tools = new Map<string, Tool>();
 

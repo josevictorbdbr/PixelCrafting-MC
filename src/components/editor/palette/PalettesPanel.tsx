@@ -25,7 +25,7 @@ export function PalettesPanel({ projectId, activeColorHex, activeAlpha, onUseCol
   const t = useTranslation();
   const [collapsed, setCollapsed] = useState(false);
   const [palettes, setPalettes] = useState<Palette[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [activePaletteId, setActivePaletteId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -41,7 +41,7 @@ export function PalettesPanel({ projectId, activeColorHex, activeAlpha, onUseCol
         if (!cancelled) setPalettes(result);
       })
       .catch((err) => {
-        if (!cancelled) setError(translateError(t, err));
+        if (!cancelled) setError(err);
       });
     return () => {
       cancelled = true;
@@ -66,7 +66,7 @@ export function PalettesPanel({ projectId, activeColorHex, activeAlpha, onUseCol
       setPalettes((prev) => [...(prev ?? []), created]);
       setActivePaletteId(created.id);
     } catch (err) {
-      setError(translateError(t, err));
+      setError(err);
     } finally {
       setIsSubmitting(false);
     }
@@ -81,7 +81,7 @@ export function PalettesPanel({ projectId, activeColorHex, activeAlpha, onUseCol
       setPalettes((prev) => (prev ?? []).filter((p) => p.id !== activePalette.id));
       setActivePaletteId(null);
     } catch (err) {
-      setError(translateError(t, err));
+      setError(err);
     } finally {
       setIsSubmitting(false);
     }
@@ -95,7 +95,7 @@ export function PalettesPanel({ projectId, activeColorHex, activeAlpha, onUseCol
       const updated = await addPaletteColor(projectId, activePalette.id, activeColorHex, activeAlpha);
       setPalettes((prev) => (prev ?? []).map((p) => (p.id === updated.id ? updated : p)));
     } catch (err) {
-      setError(translateError(t, err));
+      setError(err);
     } finally {
       setIsSubmitting(false);
     }
@@ -109,7 +109,7 @@ export function PalettesPanel({ projectId, activeColorHex, activeAlpha, onUseCol
       const updated = await removePaletteColor(projectId, activePalette.id, colorId);
       setPalettes((prev) => (prev ?? []).map((p) => (p.id === updated.id ? updated : p)));
     } catch (err) {
-      setError(translateError(t, err));
+      setError(err);
     } finally {
       setIsSubmitting(false);
     }
@@ -120,7 +120,7 @@ export function PalettesPanel({ projectId, activeColorHex, activeAlpha, onUseCol
       <button
         type="button"
         onClick={() => setCollapsed((c) => !c)}
-        className="flex items-center justify-between w-full text-caption text-muted uppercase tracking-wide"
+        className="flex items-center justify-between w-full text-caption text-muted tracking-wide cursor-pointer"
       >
         <span>{t.editor.palettesHeading}</span>
         {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
@@ -128,7 +128,7 @@ export function PalettesPanel({ projectId, activeColorHex, activeAlpha, onUseCol
 
       {!collapsed && (
         <div className="mt-2">
-          {error && <p className="text-caption text-red-400 mb-2">{error}</p>}
+          {error !== null && <p className="text-caption text-red-400 mb-2">{translateError(t, error)}</p>}
 
           {!palettes ? (
             <div className="flex items-center gap-3 text-muted text-caption">

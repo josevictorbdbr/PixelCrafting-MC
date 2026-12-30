@@ -34,9 +34,16 @@ pub enum AppError {
     NameEmpty { entity: EntityKind },
     NameHasSpaces { entity: EntityKind },
     NameInvalidChars { entity: EntityKind, chars: String },
+    NameEndsWithDot { entity: EntityKind },
+    /// Nome de textura fora do que o Minecraft aceita (a-z 0-9 _ - .).
+    NameNotMinecraft,
     NameReserved { name: String },
     AlreadyExists { entity: EntityKind, name: String },
     InvalidUuid,
+    /// O sistema nao conseguiu mover a pasta para a Lixeira.
+    TrashFailed { detail: String },
+    /// Corpo binario de um command fora do formato esperado.
+    InvalidPayload,
     ProjectNotFound,
     DocumentsDirNotFound,
     ProjectJsonMissing,
@@ -60,9 +67,12 @@ pub enum AppError {
     /// Pasta de recursos `resources/templates/` nao foi encontrada no
     /// bundle (normalmente falta registrar em `tauri.conf.json`).
     TemplateResourceDirNotFound,
-    /// `id` de faixa de versao do Minecraft desconhecido no export
-    /// (nao bate com nenhuma opcao do seletor no frontend).
-    InvalidMcVersionBucket { id: String },
+    /// Versao do Minecraft fora do catalogo.
+    InvalidMcVersion { id: String },
+    /// Resolucao base do projeto fora das opcoes aceitas.
+    InvalidPackResolution { resolution: u32 },
+    /// Limite de projetos atingido.
+    ProjectLimitReached { max: usize },
     /// `id` de paleta nao encontrado no palettes.json do projeto.
     PaletteNotFound { id: String },
 }
@@ -73,9 +83,13 @@ impl AppError {
             AppError::NameEmpty { .. } => "name_empty",
             AppError::NameHasSpaces { .. } => "name_has_spaces",
             AppError::NameInvalidChars { .. } => "name_invalid_chars",
+            AppError::NameEndsWithDot { .. } => "name_ends_with_dot",
+            AppError::NameNotMinecraft => "name_not_minecraft",
             AppError::NameReserved { .. } => "name_reserved",
             AppError::AlreadyExists { .. } => "already_exists",
             AppError::InvalidUuid => "invalid_uuid",
+            AppError::TrashFailed { .. } => "trash_failed",
+            AppError::InvalidPayload => "invalid_payload",
             AppError::ProjectNotFound => "project_not_found",
             AppError::DocumentsDirNotFound => "documents_dir_not_found",
             AppError::ProjectJsonMissing => "project_json_missing",
@@ -93,7 +107,9 @@ impl AppError {
             AppError::EmptyLayerList => "empty_layer_list",
             AppError::TemplateNotFound { .. } => "template_not_found",
             AppError::TemplateResourceDirNotFound => "template_resource_dir_not_found",
-            AppError::InvalidMcVersionBucket { .. } => "invalid_mc_version_bucket",
+            AppError::InvalidMcVersion { .. } => "invalid_mc_version",
+            AppError::InvalidPackResolution { .. } => "invalid_pack_resolution",
+            AppError::ProjectLimitReached { .. } => "project_limit_reached",
             AppError::PaletteNotFound { .. } => "palette_not_found",
         }
     }
@@ -101,7 +117,9 @@ impl AppError {
     fn params(&self) -> HashMap<&'static str, String> {
         let mut map = HashMap::new();
         match self {
-            AppError::NameEmpty { entity } | AppError::NameHasSpaces { entity } => {
+            AppError::NameEmpty { entity }
+            | AppError::NameHasSpaces { entity }
+            | AppError::NameEndsWithDot { entity } => {
                 map.insert("entity", entity.as_str().to_string());
             }
             AppError::NameInvalidChars { entity, chars } => {
@@ -134,17 +152,21 @@ impl AppError {
             }
             AppError::ImageDecodeError { detail }
             | AppError::Io { detail }
+            | AppError::TrashFailed { detail }
             | AppError::Serialization { detail } => {
                 map.insert("detail", detail.clone());
             }
-            AppError::LayerLimitReached { max } => {
+            AppError::LayerLimitReached { max } | AppError::ProjectLimitReached { max } => {
                 map.insert("max", max.to_string());
             }
             AppError::TemplateNotFound { id } => {
                 map.insert("id", id.clone());
             }
-            AppError::InvalidMcVersionBucket { id } => {
+            AppError::InvalidMcVersion { id } => {
                 map.insert("id", id.clone());
+            }
+            AppError::InvalidPackResolution { resolution } => {
+                map.insert("resolution", resolution.to_string());
             }
             AppError::PaletteNotFound { id } => {
                 map.insert("id", id.clone());

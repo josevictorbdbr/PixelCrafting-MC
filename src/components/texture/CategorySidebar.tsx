@@ -1,29 +1,36 @@
-import { CATEGORIES, type CategoryId } from "../../types/texture";
 import { useTranslation } from "../../i18n/useTranslation";
+import { CATEGORIES, type CategoryId } from "../../types/texture";
+import { CategoryIcon } from "./CategoryIcon";
 
 interface CategorySidebarProps {
-  onSelect: (categoryId: CategoryId) => void;
+  current: CategoryId;
+  counts: Record<CategoryId, number>;
+  onSelect: (category: CategoryId) => void;
 }
 
-/** Barra lateral fixa de categorias - clique rola ate a secao (ancoragem, nao filtro). */
-export function CategorySidebar({ onSelect }: CategorySidebarProps) {
+/** Categorias com a quantidade de texturas. O clique rola ate a secao. */
+export function CategorySidebar({ current, counts, onSelect }: CategorySidebarProps) {
   const t = useTranslation();
-
   return (
-    <nav className="w-40 shrink-0 border-r border-line py-4">
-      <ul>
-        {CATEGORIES.map((category) => (
-          <li key={category.id}>
-            <button
-              type="button"
-              onClick={() => onSelect(category.id)}
-              className="w-full text-left px-4 py-2 text-body text-muted hover:text-ink hover:bg-panel/50 transition-colors cursor-pointer"
-            >
-              {t.categories[category.id]}
-            </button>
-          </li>
-        ))}
-      </ul>
+    <nav className="w-44 shrink-0 border-r border-line py-3 overflow-y-auto">
+      {CATEGORIES.map(({ id }) => {
+        const isCurrent = id === current;
+        return (
+          <button
+            key={id}
+            type="button"
+            onClick={() => onSelect(id)}
+            aria-current={isCurrent}
+            className={`w-full flex items-center gap-2.5 px-4 py-2 text-body border-l-2 transition-colors cursor-pointer ${
+              isCurrent ? "border-accent bg-panel text-ink" : "border-transparent text-muted hover:text-ink hover:bg-panel/50"
+            }`}
+          >
+            <CategoryIcon category={id} />
+            <span className="flex-1 text-left truncate">{t.categories[id]}</span>
+            <span className="text-caption text-muted tabular-nums">{counts[id]}</span>
+          </button>
+        );
+      })}
     </nav>
   );
 }

@@ -1,20 +1,10 @@
-import type { Tool, ToolContext } from "./Tool";
-import { paintBrush } from "./geometry";
+import { TRANSPARENT, type RGBA } from "../canvas/PixelCanvas";
+import { BrushTool } from "./BrushTool";
 
-const TRANSPARENT: [number, number, number, number] = [0, 0, 0, 0];
-
-export class EraserTool implements Tool {
+export class EraserTool extends BrushTool {
   id = "eraser";
 
-  onPointerDown(x: number, y: number, ctx: ToolContext): void {
-    paintBrush(ctx.canvas, x, y, ctx.brushSize, TRANSPARENT);
-  }
-
-  onPointerMove(x: number, y: number, ctx: ToolContext): void {
-    paintBrush(ctx.canvas, x, y, ctx.brushSize, TRANSPARENT);
-  }
-
-  onPointerUp(): void {
-    // Snapshot do traco inteiro fica a cargo do PixelEditorEngine.
+  protected getColor(): RGBA {
+    return TRANSPARENT;
   }
 }

@@ -1,6 +1,15 @@
-/**
- * Ids estaveis das faixas de versao do Minecraft aceitas no export.
- * Espelham exatamente `McVersionBucket::from_id` em core/export.rs -
- * mudar aqui exige mudar la tambem (e vice-versa).
- */
-export type McVersionBucketId = "1.20.2-1.21.1" | "1.21.2-1.21.8" | "1.21.9+";
+import type { CategoryId } from "./texture";
+
+/** Motivos devolvidos por `texture_entry` em core/export.rs. */
+export type SkipReason =
+  | "misc"
+  | "armor_name"
+  | "not_in_version"
+  | "duplicate"
+  | "invalid_name"
+  | "unreadable";
+
+export interface ExportReport {
+  exported: number;
+  skipped: { name: string; category: CategoryId; reason: SkipReason }[];
+}

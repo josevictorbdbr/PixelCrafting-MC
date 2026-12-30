@@ -59,3 +59,8 @@ export function rgbToHsv(r: number, g: number, b: number): [number, number, numb
   const v = max * 100;
   return [h, s, v];
 }
+
+/** hex + alpha (0-255) no formato #RRGGBBAA do CSS. */
+export function hexWithAlpha(hex: string, alpha: number): string {
+  return `${hex}${Math.round(alpha).toString(16).padStart(2, "0")}`;
+}

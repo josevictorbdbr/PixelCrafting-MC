@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import type { PaletteColor } from "../../../types/palette";
+import { hexWithAlpha } from "../../../utils/color";
 
 interface ColorSwatchProps {
   color: PaletteColor;
@@ -7,11 +8,6 @@ interface ColorSwatchProps {
   onDelete: () => void;
   useAriaLabel: string;
   deleteAriaLabel: string;
-}
-
-/** hex + alpha (0-255) em #RRGGBBAA - suportado pelo WebView2. */
-function hexWithAlpha(hex: string, alpha: number): string {
-  return `${hex}${Math.round(alpha).toString(16).padStart(2, "0")}`;
 }
 
 export function ColorSwatch({ color, onUse, onDelete, useAriaLabel, deleteAriaLabel }: ColorSwatchProps) {

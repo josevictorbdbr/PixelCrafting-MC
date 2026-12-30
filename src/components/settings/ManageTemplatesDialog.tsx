@@ -1,155 +1,148 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Loader2, Check } from "lucide-react";
-import { Modal } from "../common/Modal";
-import { Button } from "../common/Button";
-import { useTranslation } from "../../i18n/useTranslation";
+import { Loader2 } from "lucide-react";
 import { translateError } from "../../i18n/errors";
+import { useTranslation } from "../../i18n/useTranslation";
 import {
-  listTemplates,
-  importCustomTemplate,
   deleteCustomTemplate,
+  hasHiddenTemplates,
   hideBuiltinTemplate,
+  importCustomTemplate,
+  listTemplates,
+  restoreBuiltinTemplates,
 } from "../../services/templateService";
 import type { TemplateMeta } from "../../types/template";
+import { templateLabel } from "../../utils/templateLabel";
+import { fileName } from "../../utils/textureName";
+import { Button } from "../common/Button";
+import { ConfirmDialog } from "../common/ConfirmDialog";
+import { Modal } from "../common/Modal";
 
 interface ManageTemplatesDialogProps {
   onClose: () => void;
 }
 
-const ADDED_NOTICE_DURATION_MS = 2000;
-
-/** Rotulo exibido: embutido usa `t.templates[id]` (fallback pra id crua se
- * a traducao ainda nao foi cadastrada); custom usa o nome literal. */
-function displayName(template: TemplateMeta, t: ReturnType<typeof useTranslation>): string {
-  if (template.isCustom) return template.name;
-  return t.templates[template.name] ?? template.name;
-}
-
-/**
- * Gerenciar templates (Configuracoes > Gerenciar Templates): lista TODOS
- * (embutidos + custom) com selecao unica + Adicionar (dialogo nativo,
- * sempre custom) + Excluir do selecionado. "Excluir" um embutido nao mexe
- * no bundle - so oculta pra esse usuario (ver hide_builtin no backend);
- * "Excluir" um custom remove o PNG e o manifesto de verdade.
- */
+/** Importar e excluir templates. Um embutido so e ocultado, e pode voltar. */
 export function ManageTemplatesDialog({ onClose }: ManageTemplatesDialogProps) {
   const t = useTranslation();
   const [templates, setTemplates] = useState<TemplateMeta[] | null>(null);
+  const [hasHidden, setHasHidden] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [isImporting, setIsImporting] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [showAddedNotice, setShowAddedNotice] = useState(false);
+  const [isConfirming, setIsConfirming] = useState(false);
+  const [isBusy, setIsBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
-  const reload = () => {
-    listTemplates()
-      .then(setTemplates)
-      .catch((err) => setError(translateError(t, err)));
-  };
+  const selected = templates?.find((template) => template.id === selectedId);
 
-  useEffect(reload, []);
+  const reload = useCallback(async () => {
+    setTemplates(await listTemplates());
+    setHasHidden(await hasHiddenTemplates());
+  }, []);
 
-  // Some sozinho depois de um tempo - nao precisa de interacao do usuario.
   useEffect(() => {
-    if (!showAddedNotice) return;
-    const timer = setTimeout(() => setShowAddedNotice(false), ADDED_NOTICE_DURATION_MS);
-    return () => clearTimeout(timer);
-  }, [showAddedNotice]);
+    reload().catch(setError);
+  }, [reload]);
+
+  /** Roda uma alteracao e atualiza a lista. */
+  const run = async (change: () => Promise<unknown>) => {
+    setIsBusy(true);
+    setError(null);
+    try {
+      await change();
+      await reload();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setIsBusy(false);
+    }
+  };
 
   const handleImport = async () => {
     const path = await open({
       multiple: false,
       filters: [{ name: t.texture.pngFilterName, extensions: ["png"] }],
     });
-    if (!path || Array.isArray(path)) return;
-
-    const fileName = path.split(/[\\/]/).pop() ?? "template";
-    const name = fileName.replace(/\.png$/i, "");
-
-    setIsImporting(true);
-    setError(null);
-    try {
-      await importCustomTemplate(path, name);
-      reload();
-      setShowAddedNotice(true);
-    } catch (err) {
-      setError(translateError(t, err));
-    } finally {
-      setIsImporting(false);
-    }
+    if (!path) return;
+    await run(async () => {
+      const added = await importCustomTemplate(path, fileName(path).replace(/\.png$/i, ""));
+      setSelectedId(added.id);
+    });
   };
 
-  const handleDelete = async () => {
-    const selected = templates?.find((tpl) => tpl.id === selectedId);
+  const handleDelete = () => {
     if (!selected) return;
+    // Um embutido pode ser restaurado, entao nao precisa de confirmacao.
+    if (selected.isCustom) setIsConfirming(true);
+    else void run(() => hideBuiltinTemplate(selected.id));
+  };
 
-    setIsDeleting(true);
-    setError(null);
-    try {
-      if (selected.isCustom) {
-        await deleteCustomTemplate(selected.id);
-      } else {
-        await hideBuiltinTemplate(selected.id);
-      }
-      setSelectedId(null);
-      reload();
-    } catch (err) {
-      setError(translateError(t, err));
-    } finally {
-      setIsDeleting(false);
-    }
+  const handleConfirmDelete = async () => {
+    if (selected) await run(() => deleteCustomTemplate(selected.id));
+    setIsConfirming(false);
   };
 
   return (
-    <Modal title={t.settings.manageTemplatesDialogTitle} onClose={onClose} widthClassName="w-96">
-      {showAddedNotice && (
-        <p className="flex items-center gap-1.5 text-caption text-accent mb-2">
-          <Check size={14} />
-          {t.settings.templateAddedNotice}
-        </p>
-      )}
-      {error && <p className="text-caption text-red-400 mb-2">{error}</p>}
+    <>
+      <Modal title={t.settings.manageTemplatesDialogTitle} onClose={onClose} widthClassName="w-96">
+        {error !== null && <p className="text-caption text-red-400 mb-2">{translateError(t, error)}</p>}
+        {!templates ? (
+          <Loader2 size={16} className="animate-spin text-muted mb-4" />
+        ) : (
+          <ul className="flex flex-col gap-1 max-h-60 overflow-y-auto mb-4">
+            {templates.map((template) => (
+              <li key={template.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(template.id)}
+                  aria-pressed={template.id === selectedId}
+                  className={`w-full flex items-center justify-between gap-3 px-2 py-1.5 rounded-sm text-left transition-colors cursor-pointer border ${
+                    template.id === selectedId ? "border-accent bg-accent/10" : "border-transparent hover:bg-canvas"
+                  }`}
+                >
+                  <span className="text-body text-ink truncate">{templateLabel(template, t)}</span>
+                  <span className="text-caption text-muted shrink-0">
+                    {template.width}x{template.height}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
 
-      {!templates ? (
-        <div className="flex items-center gap-2 text-muted text-body mb-4">
-          <Loader2 size={16} className="animate-spin" />
-          {t.common.loading}
+        <div className="flex gap-2">
+          <Button onClick={handleImport} disabled={isBusy} className="flex-1 justify-center">
+            {t.settings.importTemplateButton}
+          </Button>
+          <Button
+            variant="danger"
+            onClick={handleDelete}
+            disabled={!selected || isBusy}
+            className="flex-1 justify-center"
+          >
+            {t.common.delete}
+          </Button>
         </div>
-      ) : templates.length > 0 ? (
-        <ul className="flex flex-col gap-1 max-h-60 overflow-y-auto mb-4">
-          {templates.map((tpl) => (
-            <li key={tpl.id}>
-              <button
-                type="button"
-                onClick={() => setSelectedId(tpl.id === selectedId ? null : tpl.id)}
-                className={`w-full flex items-center justify-between px-2 py-1.5 rounded-sm text-left transition-colors cursor-pointer border ${
-                  selectedId === tpl.id ? "border-accent bg-accent/10" : "border-transparent hover:bg-canvas"
-                }`}
-              >
-                <span className="text-body text-ink truncate">{displayName(tpl, t)}</span>
-                <span className="text-caption text-muted shrink-0">{tpl.width}x{tpl.height}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <div className="mb-4" />
+        {hasHidden && (
+          <Button
+            variant="ghost"
+            onClick={() => run(restoreBuiltinTemplates)}
+            disabled={isBusy}
+            className="w-full justify-center mt-2"
+          >
+            {t.settings.restoreTemplatesButton}
+          </Button>
+        )}
+      </Modal>
+      {isConfirming && selected && (
+        <ConfirmDialog
+          title={t.settings.deleteTemplateTitle}
+          message={t.settings.deleteTemplateConfirm(selected.name)}
+          confirmLabel={t.common.delete}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setIsConfirming(false)}
+          isBusy={isBusy}
+        />
       )}
-
-      <div className="flex gap-2">
-        <Button variant="secondary" onClick={handleImport} disabled={isImporting} className="flex-1 justify-center">
-          {isImporting ? t.texture.importing : t.settings.importTemplateButton}
-        </Button>
-        <Button
-          variant="danger"
-          onClick={handleDelete}
-          disabled={!selectedId || isDeleting}
-          className="flex-1 justify-center"
-        >
-          {t.settings.deleteSelectedTemplateButton}
-        </Button>
-      </div>
-    </Modal>
+    </>
   );
 }

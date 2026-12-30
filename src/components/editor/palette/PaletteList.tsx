@@ -1,9 +1,6 @@
 import { Plus } from "lucide-react";
 import type { Palette, PaletteColor } from "../../../types/palette";
-
-function hexWithAlpha(hex: string, alpha: number): string {
-  return `${hex}${Math.round(alpha).toString(16).padStart(2, "0")}`;
-}
+import { hexWithAlpha } from "../../../utils/color";
 
 /**
  * Icone pequeno de uma paleta: as 2 primeiras cores lado a lado, com um

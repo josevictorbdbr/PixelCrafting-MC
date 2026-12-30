@@ -1,8 +1,4 @@
-/**
- * Design tokens do PixelCraft Studio.
- * Fonte: documento "Detalhes UI/UX".
- * Tema escuro unico na v1 - nenhuma outra paleta deve ser adicionada aqui.
- */
+/* Cores, fontes e espacos do Pixel Crafting MC. Tema escuro unico. */
 @theme {
   /* Cores -> geram utilitarios bg-*, text-*, border-* automaticamente */
   --color-canvas: #1e1e1e;   /* Fundo principal */

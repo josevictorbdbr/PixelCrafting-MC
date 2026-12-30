@@ -1,63 +1,41 @@
-import { useEffect, useState } from "react";
+import { FolderOpen, Pencil, Trash2 } from "lucide-react";
+import { useProjectIcon } from "../../hooks/useProjectIcon";
+import { useTranslation } from "../../i18n/useTranslation";
 import type { ProjectSummary } from "../../types/project";
 import { formatDate } from "../../utils/formatDate";
-import { useTranslation } from "../../i18n/useTranslation";
-import { readProjectIcon } from "../../services/projectService";
+import { IconButton } from "../common/IconButton";
+import { ProjectIcon } from "./ProjectIcon";
 
 interface ProjectListItemProps {
   project: ProjectSummary;
-  selected: boolean;
-  onSelect: () => void;
+  /** Muda depois de uma edicao, para reler o icone. */
+  iconRefreshKey: number;
   onOpen: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
 }
 
-export function ProjectListItem({
-  project,
-  selected,
-  onSelect,
-  onOpen,
-}: ProjectListItemProps) {
+/** Uma linha da lista. Dois cliques ou Enter abrem; as acoes ficam na propria linha. */
+export function ProjectListItem({ project, iconRefreshKey, onOpen, onEdit, onDelete }: ProjectListItemProps) {
   const t = useTranslation();
-  const [iconUrl, setIconUrl] = useState<string | null>(null);
-
-  // Busca o icone do projeto (se existir) so para exibir a miniatura na lista.
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl: string | null = null;
-
-    readProjectIcon(project.id).then((bytes) => {
-      if (cancelled || !bytes) return;
-      const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
-      objectUrl = URL.createObjectURL(blob);
-      setIconUrl(objectUrl);
-    });
-
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [project.id]);
+  const iconUrl = useProjectIcon(project.id, iconRefreshKey);
 
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      onDoubleClick={onOpen}
-      className={`w-full flex items-center justify-between px-4 py-3 text-left border-l-2 transition-colors cursor-pointer ${
-        selected
-          ? "border-accent bg-panel"
-          : "border-transparent hover:bg-panel/50"
-      }`}
-    >
-      <div className="flex items-center gap-3 min-w-0">
-        <div className="size-8 border border-line bg-canvas shrink-0 overflow-hidden flex items-center justify-center">
-          {iconUrl && <img src={iconUrl} alt="" className="size-full object-cover" />}
-        </div>
-        <span className="text-body text-ink truncate">{project.name}</span>
-      </div>
-      <span className="text-caption text-muted shrink-0">
-        {t.project.modifiedOn(formatDate(project.updatedAt))}
-      </span>
-    </button>
+    <li className="flex items-center gap-1 pr-3 border-l-2 border-transparent hover:bg-panel/60 focus-within:border-accent focus-within:bg-panel transition-colors">
+      <button
+        type="button"
+        onDoubleClick={onOpen}
+        onKeyDown={(e) => e.key === "Enter" && onOpen()}
+        className="flex-1 min-w-0 flex items-center gap-3 px-4 py-3 text-left outline-none cursor-pointer"
+      >
+        <ProjectIcon url={iconUrl} sizeClassName="size-8" />
+        <span className="flex-1 min-w-0 text-body text-ink truncate">{project.name}</span>
+        <span className="text-caption text-muted shrink-0">Minecraft {project.mcVersion}</span>
+        <span className="text-caption text-muted shrink-0">{t.project.modifiedOn(formatDate(project.updatedAt))}</span>
+      </button>
+      <IconButton icon={<FolderOpen size={16} />} label={t.home.openProjectButton} onClick={onOpen} />
+      <IconButton icon={<Pencil size={16} />} label={t.project.editProjectButton} onClick={onEdit} />
+      <IconButton icon={<Trash2 size={16} />} label={t.home.deleteProjectButton} onClick={onDelete} />
+    </li>
   );
 }

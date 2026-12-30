@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useUIStore } from "./store/useUIStore";
 import { useSettingsStore } from "./store/useSettingsStore";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
+import { TitleBar } from "./components/window/TitleBar";
 import { HomeScreen } from "./routes/HomeScreen/HomeScreen";
 import { MainScreen } from "./routes/MainScreen/MainScreen";
 import { EditorScreen } from "./routes/EditorScreen/EditorScreen";
@@ -36,10 +37,11 @@ function App() {
   }, [loadInitial]);
 
   return (
-    <>
-      {renderScreen(activeScreen)}
+    <div className="h-screen flex flex-col">
+      <TitleBar />
+      <div className="flex-1 min-h-0">{renderScreen(activeScreen)}</div>
       {isSettingsOpen && <SettingsDialog />}
-    </>
+    </div>
   );
 }
 

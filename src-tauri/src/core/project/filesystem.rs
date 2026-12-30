@@ -1,7 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use super::super::error::AppError;
@@ -57,26 +56,6 @@ pub fn ensure_project_structure(project_dir: &Path) -> Result<(), AppError> {
     create_project_structure(project_dir)
 }
 
-/// Grava um valor serializavel em disco de forma atomica: escreve num
-/// arquivo temporario e so entao renomeia por cima do destino final,
-/// evitando corrupcao caso o processo seja interrompido no meio da escrita.
-pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), AppError> {
-    let json = serde_json::to_string_pretty(value)?;
-    let tmp_path = path.with_extension("tmp");
-    fs::write(&tmp_path, json)?;
-    fs::rename(&tmp_path, path)?;
-    Ok(())
-}
-
-/// Grava bytes crus em disco de forma atomica (mesmo padrao acima, usado
-/// pelo icone do projeto, que e binario e nao passa por serde_json).
-pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    let tmp_path = path.with_extension("tmp");
-    fs::write(&tmp_path, bytes)?;
-    fs::rename(&tmp_path, path)?;
-    Ok(())
-}
-
 /// Le e desserializa o project.json de uma pasta de projeto.
 pub fn read_manifest(project_dir: &Path) -> Result<ProjectManifest, AppError> {
     let path = manifest_path(project_dir);
@@ -115,10 +94,4 @@ pub fn list_project_dirs(root: &Path) -> Result<Vec<PathBuf>, AppError> {
         }
     }
     Ok(dirs)
-}
-
-/// Remove a pasta de um projeto e todo o seu conteudo.
-pub fn delete_project_dir(project_dir: &Path) -> Result<(), AppError> {
-    fs::remove_dir_all(project_dir)?;
-    Ok(())
 }

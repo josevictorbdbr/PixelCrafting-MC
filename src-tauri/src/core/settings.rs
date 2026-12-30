@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use super::error::AppError;
+use super::fs_utils::write_json_atomic;
 
 const APP_FOLDER_NAME: &str = "Pixel Crafting MC";
 const SETTINGS_FILE_NAME: &str = "settings.json";
@@ -77,10 +78,6 @@ impl SettingsManager {
     /// inteiro, nao campos isolados - mantem o contrato simples).
     pub fn save(app: &AppHandle, settings: &AppSettings) -> Result<(), AppError> {
         let path = Self::path(app)?;
-        let json = serde_json::to_string_pretty(settings)?;
-        let tmp_path = path.with_extension("tmp");
-        fs::write(&tmp_path, json)?;
-        fs::rename(&tmp_path, &path)?;
-        Ok(())
+        write_json_atomic(&path, settings)
     }
 }

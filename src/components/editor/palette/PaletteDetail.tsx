@@ -2,10 +2,7 @@ import { useState } from "react";
 import { ArrowLeft, Trash2 } from "lucide-react";
 import type { Palette } from "../../../types/palette";
 import { ColorSwatch } from "./ColorSwatch";
-
-function hexWithAlpha(hex: string, alpha: number): string {
-  return `${hex}${Math.round(alpha).toString(16).padStart(2, "0")}`;
-}
+import { hexWithAlpha } from "../../../utils/color";
 
 interface PaletteDetailLabels {
   back: string;

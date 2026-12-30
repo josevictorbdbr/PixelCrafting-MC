@@ -1,46 +1,64 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { TextureSummary } from "../types/texture";
+import type { TextureData } from "../editor/PixelEditorEngine";
+import type { TextureList, TextureOption, TextureSummary } from "../types/texture";
+import type { TextureSize } from "../utils/textureSize";
+import { toBytes, type BinaryResponse } from "./binary";
+import { decodeLayers, encodeLayers, type SaveTarget } from "./layerCodec";
 
 /**
- * Unico ponto de contato com os Tauri commands de textura.
- * As chaves aqui sao camelCase de proposito: o Tauri converte
- * automaticamente para os parametros snake_case do lado Rust
- * (project_id, source_path, active_layer_id, destination_path).
+ * Unico ponto de contato com os commands de textura. O Tauri converte as
+ * chaves camelCase daqui para os parametros snake_case do Rust.
  */
 
-export function listTextures(projectId: string): Promise<TextureSummary[]> {
+export function listTextures(projectId: string): Promise<TextureList> {
   return invoke("list_textures", { projectId });
+}
+
+/** Nomes de textura do Minecraft para a categoria, na versao do projeto. */
+export function listTextureOptions(projectId: string, category: string): Promise<TextureOption[]> {
+  return invoke("list_texture_options", { projectId, category });
 }
 
 export function createTexture(
   projectId: string,
   category: string,
   name: string,
+  { width, height }: TextureSize,
 ): Promise<TextureSummary> {
-  return invoke("create_texture", { projectId, category, name });
+  return invoke("create_texture", { projectId, category, name, width, height });
 }
 
-export function deleteTexture(
-  projectId: string,
-  category: string,
-  name: string,
-): Promise<void> {
+/** Manda para a Lixeira. */
+export function deleteTexture(projectId: string, category: string, name: string): Promise<void> {
   return invoke("delete_texture", { projectId, category, name });
+}
+
+/** Muda o nome e/ou a categoria. */
+export function renameTexture(
+  projectId: string,
+  texture: TextureSummary,
+  newCategory: string,
+  newName: string,
+): Promise<TextureSummary> {
+  return invoke("rename_texture", {
+    projectId,
+    category: texture.category,
+    name: texture.name,
+    newCategory,
+    newName,
+  });
 }
 
 export function importTexture(
   projectId: string,
   category: string,
   sourcePath: string,
+  name: string,
 ): Promise<TextureSummary> {
-  return invoke("import_texture", { projectId, category, sourcePath });
+  return invoke("import_texture", { projectId, category, sourcePath, name });
 }
 
-/**
- * Exporta o PNG final (composto) de uma textura para um caminho qualquer
- * escolhido pelo usuario (dialog nativo "Salvar como") - nao mexe em
- * nada do projeto, so copia o arquivo pra fora.
- */
+/** Copia o PNG final para um caminho escolhido pelo usuario. */
 export function exportTexture(
   projectId: string,
   category: string,
@@ -50,101 +68,28 @@ export function exportTexture(
   return invoke("export_texture", { projectId, category, name, destinationPath });
 }
 
-/** Tamanho em bytes de um arquivo no disco - usado antes de importar, para
- * avisar o usuario se a imagem escolhida for pesada para pixel art. */
+/** Usado para avisar antes de importar uma imagem pesada demais. */
 export function fileSizeBytes(path: string): Promise<number> {
   return invoke("file_size_bytes", { path });
 }
 
-export interface LayerPayload {
-  id: string;
-  name: string;
-  visible: boolean;
-  opacity: number;
-  pixels: number[];
+export async function loadTextureLayers({ projectId, category, name }: SaveTarget): Promise<TextureData> {
+  const response = await invoke<BinaryResponse>("load_texture_layers", { projectId, category, name });
+  return decodeLayers(toBytes(response));
 }
 
-export interface TextureLayersPayload {
-  width: number;
-  height: number;
-  activeLayerId: string;
-  layers: LayerPayload[];
+export function saveTextureLayers(target: SaveTarget, texture: TextureData): Promise<void> {
+  return invoke("save_texture_layers", encodeLayers(target, texture));
 }
 
-/**
- * Carrega todas as camadas (com pixels) da textura, para o Editor montar
- * o PixelEditorEngine. De proposito nao usa <img>/convertFileSrc aqui:
- * ler pixels de volta (getImageData) de uma imagem carregada via asset
- * protocol pode "tainted" o canvas.
- */
-export function loadTextureLayers(
-  projectId: string,
-  category: string,
-  name: string,
-): Promise<TextureLayersPayload> {
-  return invoke("load_texture_layers", { projectId, category, name });
+/** "Salvar como": cria uma textura nova, sem sobrescrever. */
+export function saveTextureLayersAs(target: SaveTarget, texture: TextureData): Promise<TextureSummary> {
+  return invoke("save_texture_layers_as", encodeLayers(target, texture));
 }
 
-/**
- * Grava o estado completo das camadas de volta no disco - usado tanto
- * pelo autosave de pixels quanto por qualquer operacao estrutural
- * (add/remover/reordenar camada, visibilidade, opacidade): tudo isso
- * acontece em memoria no engine e chega aqui como uma lista completa.
- */
-export function saveTextureLayers(
-  projectId: string,
-  category: string,
-  name: string,
-  width: number,
-  height: number,
-  activeLayerId: string,
-  layers: LayerPayload[],
-): Promise<void> {
-  return invoke("save_texture_layers", {
-    projectId,
-    category,
-    name,
-    width,
-    height,
-    activeLayerId,
-    layers,
-  });
-}
-
-/**
- * "Salvar como": grava as camadas atuais do Editor como uma textura NOVA
- * (nome/categoria escolhidos pelo usuario) - nao sobrescreve a original.
- */
-export function saveTextureLayersAs(
-  projectId: string,
-  category: string,
-  name: string,
-  width: number,
-  height: number,
-  activeLayerId: string,
-  layers: LayerPayload[],
-): Promise<TextureSummary> {
-  return invoke("save_texture_layers_as", {
-    projectId,
-    category,
-    name,
-    width,
-    height,
-    activeLayerId,
-    layers,
-  });
-}
-
-/**
- * Redimensiona a tela da textura (16 a 1024 em cada eixo) - aplica em
- * TODAS as camadas. So muda o tamanho da tela - pixels existentes ficam
- * na mesma posicao, area nova fica transparente, area removida (se
- * encolher) e recortada.
- */
+/** Muda o tamanho da tela em todas as camadas, sem esticar o desenho. */
 export function resizeTexture(
-  projectId: string,
-  category: string,
-  name: string,
+  { projectId, category, name }: SaveTarget,
   width: number,
   height: number,
 ): Promise<TextureSummary> {

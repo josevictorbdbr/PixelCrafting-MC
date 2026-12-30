@@ -4,13 +4,12 @@ export class EyedropperTool implements Tool {
   id = "eyedropper";
 
   onPointerDown(x: number, y: number, ctx: ToolContext): void {
-    const picked = ctx.canvas.getPixel(x, y);
-    ctx.onColorPicked?.(picked);
+    const color = ctx.getVisibleColor(x, y);
+    // Um pixel vazio nao tem cor: pega-lo deixaria o lapis invisivel.
+    if (color[3] > 0) ctx.onColorPicked(color);
   }
 
-  onPointerMove(): void {
-    // So amostra no clique - sem "arrastar para pipetar continuamente".
+  onPointerMove(x: number, y: number, ctx: ToolContext): void {
+    this.onPointerDown(x, y, ctx);
   }
-
-  onPointerUp(): void {}
 }

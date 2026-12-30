@@ -1,28 +1,23 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { TemplateMeta, TemplatePixelsPayload } from "../types/template";
+import type { TemplateMeta } from "../types/template";
+import { toBytes, type BinaryResponse } from "./binary";
 
-/**
- * Templates de textura base: lista unica (embutidos + custom do usuario),
- * valida para qualquer projeto - por isso fica separado de textureService
- * (que sempre opera dentro de um projectId).
- */
+/** Templates valem para qualquer projeto: embutidos + os do usuario. */
 
 export function listTemplates(): Promise<TemplateMeta[]> {
   return invoke("list_templates");
 }
 
-/** Pixels de um template ja redimensionados (nearest-neighbor) para a
- * resolucao da textura atual sendo editada. */
-export function getTemplatePixels(
+/** Pixels RGBA ja no tamanho pedido. */
+export async function getTemplatePixels(
   id: string,
   targetWidth: number,
   targetHeight: number,
-): Promise<TemplatePixelsPayload> {
-  return invoke("get_template_pixels", { id, targetWidth, targetHeight });
+): Promise<Uint8ClampedArray> {
+  const response = await invoke<BinaryResponse>("get_template_pixels", { id, targetWidth, targetHeight });
+  return new Uint8ClampedArray(toBytes(response));
 }
 
-/** Importa um PNG (caminho escolhido no dialogo nativo) como template
- * custom - fica salvo no nivel do ambiente, disponivel em qualquer projeto. */
 export function importCustomTemplate(sourcePath: string, name: string): Promise<TemplateMeta> {
   return invoke("import_custom_template", { sourcePath, name });
 }
@@ -31,8 +26,15 @@ export function deleteCustomTemplate(id: string): Promise<void> {
   return invoke("delete_custom_template", { id });
 }
 
-/** "Remove" um template embutido do ponto de vista do usuario - nao mexe
- * no bundle, so oculta pra esse usuario (ver hide_builtin no backend). */
+/** Um embutido nunca e apagado, so ocultado. */
 export function hideBuiltinTemplate(id: string): Promise<void> {
   return invoke("hide_builtin_template", { id });
+}
+
+export function hasHiddenTemplates(): Promise<boolean> {
+  return invoke("has_hidden_templates");
+}
+
+export function restoreBuiltinTemplates(): Promise<void> {
+  return invoke("restore_builtin_templates");
 }

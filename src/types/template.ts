@@ -8,11 +8,3 @@ export interface TemplateMeta {
   height: number;
   isCustom: boolean;
 }
-
-/** Espelha `TemplatePixels` do Rust - pixels ja redimensionados
- * (nearest-neighbor) pelo backend para a resolucao pedida. */
-export interface TemplatePixelsPayload {
-  width: number;
-  height: number;
-  pixels: number[];
-}

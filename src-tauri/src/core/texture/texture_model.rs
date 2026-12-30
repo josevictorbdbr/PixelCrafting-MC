@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Limites de resolucao ao redimensionar uma textura.
+/// Menor resolucao ao redimensionar. Criar aceita menos: o jogo tem texturas de 8x8.
 pub const MIN_RESOLUTION: u32 = 16;
 pub const MAX_RESOLUTION: u32 = 1024;
 
@@ -8,14 +8,14 @@ pub const MAX_RESOLUTION: u32 = 1024;
 /// todas as camadas por acao) barato em memoria.
 pub const MAX_LAYERS: usize = 6;
 
-/// Resolucao padrao de uma textura nova, por categoria: armadura e
-/// 64x32, as demais 16x16. Pode ser mudada depois via redimensionar.
-pub fn default_resolution_for_category(category: &str) -> (u32, u32) {
-    if category == "armor" {
-        (64, 32)
-    } else {
-        (16, 16)
-    }
+/// Um nome de textura do jogo e o tamanho dela la, para o usuario escolher ao criar.
+#[derive(Debug, Clone, Serialize)]
+pub struct TextureOption {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    /// O projeto ja tem uma textura com este nome.
+    pub exists: bool,
 }
 
 /// Uma textura e identificada pelo par (categoria, nome) - a propria
@@ -27,6 +27,18 @@ pub struct TextureSummary {
     /// Caminho do PNG composto (miniatura/preview) - nunca de uma camada
     /// especifica. O frontend usa isso com convertFileSrc() pra exibir.
     pub path: String,
+    /// Muda a cada gravacao do composto; o frontend usa para nao exibir uma
+    /// miniatura antiga do cache.
+    pub version: u64,
+}
+
+/// Resultado da listagem: `skipped_files` sao PNGs soltos que nao puderam
+/// virar textura (corrompidos, ou com o nome de uma textura existente).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextureList {
+    pub textures: Vec<TextureSummary>,
+    pub skipped_files: Vec<String>,
 }
 
 /// Metadados de uma camada, persistidos em `layers.json`.
@@ -50,32 +62,19 @@ pub struct LayerManifest {
     pub layers: Vec<LayerMeta>,
 }
 
-/// Uma camada com seus pixels crus - devolvida ao Editor por `load_layers`.
-#[derive(Debug, Clone, Serialize)]
+/// Uma camada com seus pixels RGBA crus.
+#[derive(Debug, Clone)]
 pub struct LayerData {
-    pub id: String,
-    pub name: String,
-    pub visible: bool,
-    pub opacity: u8,
+    pub meta: LayerMeta,
     pub pixels: Vec<u8>,
 }
 
-/// Estado completo (todas as camadas) de uma textura, devolvido ao Editor.
-#[derive(Debug, Clone, Serialize)]
+/// Estado completo de uma textura. Vai e volta do Editor em binario (ver
+/// `layer_codec`), na mesma ordem do `LayerManifest`.
+#[derive(Debug, Clone)]
 pub struct TextureLayers {
     pub width: u32,
     pub height: u32,
     pub active_layer_id: String,
     pub layers: Vec<LayerData>,
-}
-
-/// Uma camada enviada pelo Editor para gravar (`save_layers`/`save_layers_as`).
-/// Mesma ordem-e-indice-0-e-topo do `LayerManifest`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct LayerInput {
-    pub id: String,
-    pub name: String,
-    pub visible: bool,
-    pub opacity: u8,
-    pub pixels: Vec<u8>,
 }

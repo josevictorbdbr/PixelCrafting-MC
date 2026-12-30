@@ -1,31 +1,42 @@
-import { forwardRef } from "react";
-import type { TextureSummary } from "../../types/texture";
+import type { Ref } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
-import { TextureGrid } from "./TextureGrid";
+import { textureKey, type CategoryId, type TextureSummary } from "../../types/texture";
+import { CategoryIcon } from "./CategoryIcon";
+import { TextureThumbnail } from "./TextureThumbnail";
 
 interface CategorySectionProps {
-  label: string;
+  ref: Ref<HTMLElement>;
+  category: CategoryId;
   textures: TextureSummary[];
-  selectedTexture: TextureSummary | null;
-  onSelectTexture: (texture: TextureSummary | null) => void;
-  onOpenTexture: (texture: TextureSummary) => void;
+  selectedKey: string | null;
+  onSelect: (texture: TextureSummary) => void;
+  onOpen: (texture: TextureSummary) => void;
 }
 
-/** Uma secao "Textures for X" (doc UI/UX, secao 2). `ref` usado para scroll de ancoragem. */
-export const CategorySection = forwardRef<HTMLDivElement, CategorySectionProps>(
-  ({ label, textures, selectedTexture, onSelectTexture, onOpenTexture }, ref) => {
-    const t = useTranslation();
-    return (
-      <section ref={ref} className="scroll-mt-4">
-        <h2 className="text-section-title text-ink mb-3">{t.main.texturesFor(label)}</h2>
-        <TextureGrid
-          textures={textures}
-          selectedTexture={selectedTexture}
-          onSelectTexture={onSelectTexture}
-          onOpenTexture={onOpenTexture}
-        />
-      </section>
-    );
-  },
-);
-CategorySection.displayName = "CategorySection";
+export function CategorySection({ ref, category, textures, selectedKey, onSelect, onOpen }: CategorySectionProps) {
+  const t = useTranslation();
+  return (
+    <section ref={ref} className="scroll-mt-4">
+      <h2 className="flex items-center gap-2 text-section-title text-ink mb-3">
+        <CategoryIcon category={category} />
+        {t.categories[category]}
+      </h2>
+      {textures.length === 0 ? (
+        <p className="text-caption text-muted">{t.texture.emptyGrid}</p>
+      ) : (
+        <div className="flex flex-wrap gap-thumb-gap">
+          {textures.map((texture) => (
+            <TextureThumbnail
+              // A versao na key refaz a imagem depois de uma falha antiga.
+              key={`${textureKey(texture)}:${texture.version}`}
+              texture={texture}
+              isSelected={textureKey(texture) === selectedKey}
+              onSelect={() => onSelect(texture)}
+              onOpen={() => onOpen(texture)}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

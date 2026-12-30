@@ -2,6 +2,7 @@ import { useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { TextureSummary } from "../../types/texture";
 import { placeholderColor } from "../../utils/placeholderColor";
+import { fileName } from "../../utils/textureName";
 
 interface TextureThumbnailProps {
   texture: TextureSummary;
@@ -10,53 +11,47 @@ interface TextureThumbnailProps {
   onOpen: () => void;
 }
 
-/**
- * Miniatura 64x64 (doc UI/UX, secao 4). Mostra o PNG real via asset
- * protocol do Tauri; se a imagem falhar ao carregar, cai para um bloco
- * de cor placeholder em vez de quebrar o layout.
- *
- * So imagem + nome - nenhum botao de acao aqui (editar/exportar/excluir
- * ficam na barra superior da MainScreen, a esquerda de "Nova Textura",
- * pra nao correr risco de excluir sem querer clicando perto da
- * miniatura). 1 clique seleciona (destaque de borda); 2 cliques abrem.
- */
+/** Miniatura com nome. Um clique seleciona; dois cliques ou Enter abrem. */
 export function TextureThumbnail({ texture, isSelected, onSelect, onOpen }: TextureThumbnailProps) {
   const [imageFailed, setImageFailed] = useState(false);
 
   return (
-    <div
-      className="flex flex-col items-center gap-1 w-16 cursor-pointer"
+    <button
+      type="button"
+      title={texture.name}
+      aria-pressed={isSelected}
       onClick={(e) => {
         e.stopPropagation();
         onSelect();
       }}
+      onDoubleClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        onOpen();
+      }}
+      className="flex flex-col items-center gap-1 w-20 cursor-pointer outline-none group"
     >
-      <button
-        type="button"
-        onDoubleClick={onOpen}
-        title={texture.name}
-        className={`size-16 rounded-none overflow-hidden border transition-colors block cursor-pointer ${
-          isSelected ? "border-accent" : "border-line hover:border-accent/60"
+      <span
+        className={`size-20 p-2 border bg-canvas transition-colors group-focus-visible:border-accent ${
+          isSelected ? "border-accent" : "border-line group-hover:border-accent/60"
         }`}
       >
         {imageFailed ? (
-          <div
-            className="size-full"
-            style={{ backgroundColor: placeholderColor(texture.name) }}
-            aria-hidden
-          />
+          <span className="block size-full" style={{ backgroundColor: placeholderColor(texture.name) }} />
         ) : (
           <img
-            src={convertFileSrc(texture.path)}
-            alt={texture.name}
-            className="size-full pixelated object-cover"
+            src={`${convertFileSrc(texture.path)}?v=${texture.version}`}
+            alt=""
+            draggable={false}
+            className="size-full pixelated object-contain"
             onError={() => setImageFailed(true)}
           />
         )}
-      </button>
-      <span className="text-caption text-muted text-center truncate w-full">
-        {texture.name}
       </span>
-    </div>
+      <span className={`text-caption truncate w-full text-center ${isSelected ? "text-ink" : "text-muted"}`}>
+        {fileName(texture.name)}
+      </span>
+    </button>
   );
 }

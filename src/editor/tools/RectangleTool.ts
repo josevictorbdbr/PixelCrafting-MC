@@ -1,28 +1,12 @@
-import type { Tool, ToolContext } from "./Tool";
-import { drawRectOutline } from "./geometry";
+import { drawRectangle, toRect } from "./geometry";
+import { ShapeTool } from "./ShapeTool";
+import type { ToolContext } from "./Tool";
 
-export class RectangleTool implements Tool {
+export class RectangleTool extends ShapeTool {
   id = "rectangle";
-  private start: { x: number; y: number } | null = null;
-  private before: ImageData | null = null;
 
-  onPointerDown(x: number, y: number, ctx: ToolContext): void {
-    this.start = { x, y };
-    this.before = ctx.canvas.snapshot();
-    drawRectOutline(ctx.canvas, x, y, x, y, ctx.color);
-  }
-
-  onPointerMove(x: number, y: number, ctx: ToolContext): void {
-    if (!this.start || !this.before) return;
-    ctx.canvas.restore(this.before);
-    drawRectOutline(ctx.canvas, this.start.x, this.start.y, x, y, ctx.color);
-  }
-
-  onPointerUp(x: number, y: number, ctx: ToolContext): void {
-    if (!this.start || !this.before) return;
-    ctx.canvas.restore(this.before);
-    drawRectOutline(ctx.canvas, this.start.x, this.start.y, x, y, ctx.color);
-    this.start = null;
-    this.before = null;
+  protected draw(ctx: ToolContext, x0: number, y0: number, x1: number, y1: number): void {
+    const { brushSize, filledRectangle } = ctx.options;
+    drawRectangle(ctx.canvas, toRect(x0, y0, x1, y1), brushSize, filledRectangle, ctx.color);
   }
 }

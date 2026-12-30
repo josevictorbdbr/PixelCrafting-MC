@@ -5,4 +5,4 @@ mod uuid_gen;
 
 pub use filesystem::projects_root;
 pub use project_manager::ProjectManager;
-pub use project_model::{ProjectManifest, ProjectSummary, DEFAULT_CATEGORIES};
+pub use project_model::{ProjectDetails, ProjectManifest, ProjectSummary, DEFAULT_CATEGORIES};

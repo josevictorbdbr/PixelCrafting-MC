@@ -1,34 +1,26 @@
 import { create } from "zustand";
 import type { TextureSummary } from "../types/texture";
 
-const MIN_ZOOM = 100;
-const MAX_ZOOM = 6400;
-const ZOOM_STEP = 100; 
-const TARGET_DISPLAY_PX = 512; 
-
-/* Zoom padrao ao abrir uma textura*/
-export function computeDefaultZoom(width: number, height: number): number {
-  const largestDimension = Math.max(width, height);
-  const rawZoom = Math.floor(TARGET_DISPLAY_PX / largestDimension) * 100;
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, rawZoom || MIN_ZOOM));
-}
+const ZOOM_STEPS = [25, 50, 100, 200, 300, 400, 600, 800, 1200, 1600, 2400, 3200, 4800, 6400];
 
 interface EditorState {
   activeTexture: TextureSummary | null;
   activeTool: string;
+  /** #rrggbb */
   activeColor: string;
+  /** 0-255 */
   activeAlpha: number;
+  /** Porcentagem: 100 = um pixel da textura por pixel da tela. */
   zoom: number;
   showGrid: boolean;
 
-  /** Abre uma textura no editor, resetando o estado da sessao anterior. */
+  /** Abre uma textura com o lapis selecionado. */
   openTexture: (texture: TextureSummary) => void;
-  /** Troca a textura ativa SEM resetar ferramenta/grid - usado pelo salvar como" */
+  /** Troca a textura sem mexer na ferramenta (Salvar como). */
   setActiveTexture: (texture: TextureSummary) => void;
   clearActiveTexture: () => void;
   setActiveTool: (toolId: string) => void;
-  setActiveColor: (color: string) => void;
-  setActiveAlpha: (alpha: number) => void;
+  setColor: (hex: string, alpha: number) => void;
   setZoom: (zoom: number) => void;
   zoomIn: () => void;
   zoomOut: () => void;
@@ -43,19 +35,13 @@ export const useEditorStore = create<EditorState>((set) => ({
   zoom: 3200,
   showGrid: false,
 
-  openTexture: (texture) =>
-    set({
-      activeTexture: texture,
-      activeTool: "pencil",
-      showGrid: false,
-    }),
+  openTexture: (texture) => set({ activeTexture: texture, activeTool: "pencil" }),
   setActiveTexture: (texture) => set({ activeTexture: texture }),
   clearActiveTexture: () => set({ activeTexture: null }),
   setActiveTool: (toolId) => set({ activeTool: toolId }),
-  setActiveColor: (color) => set({ activeColor: color }),
-  setActiveAlpha: (alpha) => set({ activeAlpha: alpha }),
-  setZoom: (zoom) => set({ zoom: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom)) }),
-  zoomIn: () => set((s) => ({ zoom: Math.min(MAX_ZOOM, s.zoom + ZOOM_STEP) })),
-  zoomOut: () => set((s) => ({ zoom: Math.max(MIN_ZOOM, s.zoom - ZOOM_STEP) })),
+  setColor: (hex, alpha) => set({ activeColor: hex, activeAlpha: alpha }),
+  setZoom: (zoom) => set({ zoom: Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1], Math.max(ZOOM_STEPS[0], zoom)) }),
+  zoomIn: () => set((s) => ({ zoom: ZOOM_STEPS.find((step) => step > s.zoom) ?? s.zoom })),
+  zoomOut: () => set((s) => ({ zoom: ZOOM_STEPS.findLast((step) => step < s.zoom) ?? s.zoom })),
   toggleGrid: () => set((s) => ({ showGrid: !s.showGrid })),
 }));

@@ -1,26 +1,27 @@
 import { useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { Modal } from "../common/Modal";
-import { Button } from "../common/Button";
-import { useTranslation } from "../../i18n/useTranslation";
 import { translateError } from "../../i18n/errors";
-import type { ProjectManifest } from "../../types/project";
-import type { McVersionBucketId } from "../../types/export";
+import { useTranslation } from "../../i18n/useTranslation";
 import { exportProjectAsResourcePack } from "../../services/projectService";
+import type { ExportReport } from "../../types/export";
+import type { ProjectManifest } from "../../types/project";
+import { Button } from "../common/Button";
+import { DialogActions } from "../common/DialogActions";
+import { Modal } from "../common/Modal";
+import { McVersionSelect } from "./McVersionSelect";
 
 interface ExportProjectDialogProps {
   project: ProjectManifest;
   onClose: () => void;
 }
 
-const VERSION_OPTIONS: McVersionBucketId[] = ["1.20.2-1.21.1", "1.21.2-1.21.8", "1.21.9+"];
-
-/** Exporta o projeto inteiro como um resource pack (.zip) pronto para o Minecraft. */
+/** Exporta o projeto como resource pack (.zip) e mostra o que entrou e o que ficou de fora. */
 export function ExportProjectDialog({ project, onClose }: ExportProjectDialogProps) {
   const t = useTranslation();
-  const [bucketId, setBucketId] = useState<McVersionBucketId>("1.21.9+");
-  const [isExporting, setIsExporting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [mcVersion, setMcVersion] = useState(project.mcVersion);
+  const [isBusy, setIsBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [report, setReport] = useState<ExportReport | null>(null);
 
   const handleExport = async () => {
     const destination = await save({
@@ -29,46 +30,61 @@ export function ExportProjectDialog({ project, onClose }: ExportProjectDialogPro
     });
     if (!destination) return;
 
-    setIsExporting(true);
+    setIsBusy(true);
     setError(null);
     try {
-      await exportProjectAsResourcePack(project.id, bucketId, destination);
-      onClose();
+      setReport(await exportProjectAsResourcePack(project.id, mcVersion, destination));
     } catch (err) {
-      setError(translateError(t, err));
+      setError(err);
     } finally {
-      setIsExporting(false);
+      setIsBusy(false);
     }
   };
 
+  if (report) return <ExportReportDialog report={report} onClose={onClose} />;
+
   return (
-    <Modal title={t.export.dialogTitle} onClose={onClose}>
-      <div className="mb-4">
-        <label className="text-caption text-muted block mb-2">{t.export.versionLabel}</label>
-        <select
-          value={bucketId}
-          onChange={(e) => setBucketId(e.target.value as McVersionBucketId)}
-          disabled={isExporting}
-          className="w-full h-[34px] px-3 rounded-sm bg-canvas border border-line text-ink text-body outline-none focus:border-accent disabled:opacity-60"
-        >
-          {VERSION_OPTIONS.map((id) => (
-            <option key={id} value={id}>
-              {id}
-            </option>
-          ))}
-        </select>
-      </div>
+    <Modal title={t.export.dialogTitle} onClose={onClose} isBusy={isBusy} widthClassName="w-96">
+      <label className="block text-caption text-muted">
+        <span className="block mb-2">{t.export.versionLabel}</span>
+        <McVersionSelect value={mcVersion} onChange={setMcVersion} disabled={isBusy} />
+      </label>
+      <p className="text-caption text-muted mt-3">{t.export.pathsNote}</p>
+      <p className="text-caption text-muted mt-2">{t.export.miscExcludedNote}</p>
+      <DialogActions
+        confirmLabel={isBusy ? t.export.exporting : t.export.exportButton}
+        onConfirm={handleExport}
+        onCancel={onClose}
+        isBusy={isBusy}
+        error={error === null ? null : translateError(t, error)}
+      />
+    </Modal>
+  );
+}
 
-      <p className="text-caption text-muted mb-4">{t.export.miscExcludedNote}</p>
-
-      {error && <p className="text-caption text-red-400 mb-2">{error}</p>}
-
-      <div className="flex justify-end gap-button-gap">
-        <Button variant="secondary" onClick={onClose} disabled={isExporting}>
-          {t.common.cancel}
-        </Button>
-        <Button variant="primary" onClick={handleExport} disabled={isExporting}>
-          {isExporting ? t.export.exporting : t.export.exportButton}
+function ExportReportDialog({ report, onClose }: { report: ExportReport; onClose: () => void }) {
+  const t = useTranslation();
+  return (
+    <Modal title={t.export.reportTitle} onClose={onClose} widthClassName="w-96">
+      <p className="text-body">{t.export.exportedCount(report.exported)}</p>
+      {report.skipped.length > 0 && (
+        <>
+          <p className="text-body text-yellow-100 mt-3">{t.export.skippedCount(report.skipped.length)}</p>
+          <ul className="flex flex-col gap-1.5 mt-2 max-h-52 overflow-y-auto text-caption">
+            {report.skipped.map(({ category, name, reason }) => (
+              <li key={`${category}/${name}`}>
+                <span className="text-ink">
+                  {t.categories[category]} / {name}
+                </span>
+                <span className="block text-muted">{t.export.skipReasons[reason]}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <div className="flex justify-end mt-4">
+        <Button variant="primary" onClick={onClose}>
+          {t.common.close}
         </Button>
       </div>
     </Modal>

@@ -1,31 +1,30 @@
 import type { Command } from "./Command";
 
-/**
- * Cada entrada guarda um snapshot completo da textura (antes + depois).
- * Em 16x16 isso e ~1KB, irrelevante. Em 1024x1024 sao ~4MB por entrada 
- * sem limite, uma sessao longa de edicao numa textura grande poderia 
- * acumular centenas de MB. 50 acoes de historico e bastante margem pra
- * desfazer/refazer sem deixar isso crescer sem controle.
- */
-const MAX_HISTORY_ENTRIES = 50;
+const MAX_ENTRIES = 100;
+const MAX_BYTES = 64 * 1024 * 1024;
 
-/** Pilha de undo/redo (command pattern). Empilhar uma acao nova limpa o redo. */
+/** Pilha de desfazer/refazer. Uma acao nova limpa o refazer. */
 export class HistoryManager {
   private undoStack: Command[] = [];
   private redoStack: Command[] = [];
+  private undoBytes = 0;
 
   push(command: Command): void {
     this.undoStack.push(command);
-    if (this.undoStack.length > MAX_HISTORY_ENTRIES) {
-      this.undoStack.shift(); // descarta a acao mais antiga
-    }
+    this.undoBytes += command.bytes;
     this.redoStack = [];
+
+    // A acao mais recente fica sempre, mesmo que sozinha passe do limite.
+    while (this.undoStack.length > 1 && (this.undoStack.length > MAX_ENTRIES || this.undoBytes > MAX_BYTES)) {
+      this.undoBytes -= this.undoStack.shift()?.bytes ?? 0;
+    }
   }
 
   undo(): void {
     const command = this.undoStack.pop();
     if (!command) return;
     command.undo();
+    this.undoBytes -= command.bytes;
     this.redoStack.push(command);
   }
 
@@ -33,6 +32,7 @@ export class HistoryManager {
     const command = this.redoStack.pop();
     if (!command) return;
     command.redo();
+    this.undoBytes += command.bytes;
     this.undoStack.push(command);
   }
 
@@ -42,10 +42,5 @@ export class HistoryManager {
 
   get canRedo(): boolean {
     return this.redoStack.length > 0;
-  }
-
-  clear(): void {
-    this.undoStack = [];
-    this.redoStack = [];
   }
 }

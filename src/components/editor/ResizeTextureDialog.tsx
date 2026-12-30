@@ -1,85 +1,75 @@
 import { useState } from "react";
-import { Modal } from "../common/Modal";
-import { Button } from "../common/Button";
+import { translateError } from "../../i18n/errors";
 import { useTranslation } from "../../i18n/useTranslation";
+import { MAX_TEXTURE_SIZE, parseSide } from "../../utils/textureSize";
+import { DialogActions } from "../common/DialogActions";
+import { Modal } from "../common/Modal";
+import { SizeFields } from "../texture/SizeFields";
 
 const MIN_RESOLUTION = 16;
-const MAX_RESOLUTION = 1024;
 
 interface ResizeTextureDialogProps {
   initialWidth: number;
   initialHeight: number;
-  onConfirm: (width: number, height: number) => void;
-  onCancel: () => void;
-  isSubmitting: boolean;
-  error: string | null;
+  /** Se falhar, o dialogo continua aberto e mostra o erro. */
+  onSubmit: (width: number, height: number) => Promise<void>;
+  onClose: () => void;
 }
 
-function clamp(value: number): number {
-  if (!Number.isFinite(value)) return MIN_RESOLUTION;
-  return Math.min(MAX_RESOLUTION, Math.max(MIN_RESOLUTION, Math.round(value)));
-}
-
-export function ResizeTextureDialog({
-  initialWidth,
-  initialHeight,
-  onConfirm,
-  onCancel,
-  isSubmitting,
-  error,
-}: ResizeTextureDialogProps) {
+export function ResizeTextureDialog({ initialWidth, initialHeight, onSubmit, onClose }: ResizeTextureDialogProps) {
   const t = useTranslation();
-  const [width, setWidth] = useState(initialWidth);
-  const [height, setHeight] = useState(initialHeight);
+  const [widthText, setWidthText] = useState(String(initialWidth));
+  const [heightText, setHeightText] = useState(String(initialHeight));
+  const [isBusy, setIsBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
-  const unchanged = width === initialWidth && height === initialHeight;
+  const width = parseSide(widthText, MIN_RESOLUTION);
+  const height = parseSide(heightText, MIN_RESOLUTION);
+  const isUnchanged = width === initialWidth && height === initialHeight;
+  const isValid = width !== null && height !== null;
+  const crops = isValid && (width < initialWidth || height < initialHeight);
+  const canSubmit = isValid && !isUnchanged && !isBusy;
 
-  const handleConfirm = () => {
-    if (!isSubmitting && !unchanged) onConfirm(width, height);
+  const handleSubmit = async () => {
+    if (!canSubmit) return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      await onSubmit(width, height);
+    } catch (err) {
+      setError(err);
+      setIsBusy(false);
+    }
   };
 
   return (
-    <Modal title={t.editor.resizeDialogTitle} onClose={onCancel}>
-      <div className="flex flex-col gap-3">
-        <div className="grid grid-cols-2 gap-2">
-          <label className="flex flex-col gap-1 text-caption text-muted">
-            {t.editor.widthLabel}
-            <input
-              type="number"
-              min={MIN_RESOLUTION}
-              max={MAX_RESOLUTION}
-              value={width}
-              disabled={isSubmitting}
-              onChange={(e) => setWidth(clamp(Number(e.target.value)))}
-              className="h-8 px-2 rounded-sm bg-canvas border border-line text-ink text-body outline-none focus:border-accent"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-caption text-muted">
-            {t.editor.heightLabel}
-            <input
-              type="number"
-              min={MIN_RESOLUTION}
-              max={MAX_RESOLUTION}
-              value={height}
-              disabled={isSubmitting}
-              onChange={(e) => setHeight(clamp(Number(e.target.value)))}
-              className="h-8 px-2 rounded-sm bg-canvas border border-line text-ink text-body outline-none focus:border-accent"
-            />
-          </label>
-        </div>
-        <p className="text-caption text-muted">
-          {t.editor.resizeNote(MIN_RESOLUTION, MAX_RESOLUTION)}
+    <Modal title={t.editor.resizeDialogTitle} onClose={onClose} isBusy={isBusy}>
+      <SizeFields
+        width={widthText}
+        height={heightText}
+        min={MIN_RESOLUTION}
+        onChange={(nextWidth, nextHeight) => {
+          setWidthText(nextWidth);
+          setHeightText(nextHeight);
+        }}
+        onEnter={handleSubmit}
+        disabled={isBusy}
+      />
+      <p className="text-caption text-muted mt-3">{t.editor.resizeNote(MIN_RESOLUTION, MAX_TEXTURE_SIZE)}</p>
+      {!isUnchanged && isValid && (
+        <p className="text-caption text-yellow-100 mt-2">
+          {crops && `${t.editor.resizeCropWarning} `}
+          {t.editor.resizeHistoryWarning}
         </p>
-      </div>
-      {error && <p className="text-caption text-red-400 mt-2">{error}</p>}
-      <div className="flex justify-end gap-button-gap mt-4">
-        <Button variant="secondary" onClick={onCancel} disabled={isSubmitting}>
-          {t.common.cancel}
-        </Button>
-        <Button variant="primary" onClick={handleConfirm} disabled={isSubmitting || unchanged}>
-          {isSubmitting ? t.editor.resizing : t.editor.resizeButton}
-        </Button>
-      </div>
+      )}
+      <DialogActions
+        confirmLabel={isBusy ? t.editor.resizing : t.editor.resizeButton}
+        onConfirm={handleSubmit}
+        onCancel={onClose}
+        isBusy={isBusy}
+        isDisabled={!canSubmit}
+        error={error === null ? null : translateError(t, error)}
+      />
     </Modal>
   );
 }

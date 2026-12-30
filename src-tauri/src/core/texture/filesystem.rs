@@ -1,14 +1,19 @@
 use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use image::{Rgba, RgbaImage};
 
 use super::super::error::AppError;
-use super::texture_model::{LayerManifest, LayerMeta};
+use super::super::fs_utils::{write_bytes_atomic, write_json_atomic};
+use super::texture_model::{LayerManifest, MAX_RESOLUTION};
 
 const PNG_EXTENSION: &str = "png";
 const MANIFEST_FILE: &str = "layers.json";
 const LAYERS_SUBFOLDER: &str = "layers";
+/// Nao e aceito em nomes do Minecraft, entao nunca se confunde com o nome.
+const SUBFOLDER_MARK: &str = "+";
 const COMPOSITE_FILE: &str = "composite.png";
 
 /// Pasta de uma categoria dentro de um projeto (ex: <projeto>/textures/blocks).
@@ -16,15 +21,11 @@ pub fn category_dir(project_dir: &Path, category: &str) -> PathBuf {
     project_dir.join("textures").join(category)
 }
 
-/// Pasta de uma textura especifica (ex: .../blocks/pedra/).
+/// Pasta de uma textura especifica (ex: .../blocks/pedra/). As subpastas do
+/// Minecraft (`bat/bat`) viram `bat+bat` no disco: assim uma textura nunca
+/// fica dentro da pasta de outra.
 pub fn texture_dir(category_dir: &Path, name: &str) -> PathBuf {
-    category_dir.join(name)
-}
-
-/// Caminho do PNG solto do formato ANTIGO (pre-camadas) - so usado para
-/// detectar e migrar texturas criadas antes dessa mudanca.
-pub fn legacy_texture_path(category_dir: &Path, name: &str) -> PathBuf {
-    category_dir.join(format!("{name}.{PNG_EXTENSION}"))
+    category_dir.join(name.replace('/', SUBFOLDER_MARK))
 }
 
 pub fn manifest_path(texture_dir: &Path) -> PathBuf {
@@ -43,39 +44,26 @@ pub fn composite_path(texture_dir: &Path) -> PathBuf {
     texture_dir.join(COMPOSITE_FILE)
 }
 
-/// Lista os nomes das texturas de uma categoria. Antes de listar, migra
-/// automaticamente qualquer PNG solto (formato antigo) encontrado na
-/// pasta para o formato novo de pasta+manifesto - a migracao e
-/// transparente e acontece no primeiro acesso, sem comando manual.
+/// Milissegundos da ultima gravacao do composto (0 se nao existir).
+pub fn composite_version(texture_dir: &Path) -> u64 {
+    fs::metadata(composite_path(texture_dir))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// Nomes das texturas (pastas com manifesto) de uma categoria, em ordem.
 pub fn list_texture_names(category_dir: &Path) -> Result<Vec<String>, AppError> {
     if !category_dir.exists() {
         return Ok(Vec::new());
     }
-
-    let mut legacy_names = Vec::new();
-    for entry in fs::read_dir(category_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let is_png = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(PNG_EXTENSION));
-        if entry.file_type()?.is_file() && is_png {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                legacy_names.push(stem.to_string());
-            }
-        }
-    }
-    for name in &legacy_names {
-        migrate_legacy_texture(category_dir, name)?;
-    }
-
     let mut names = Vec::new();
     for entry in fs::read_dir(category_dir)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() && manifest_path(&entry.path()).exists() {
-            if let Some(n) = entry.file_name().to_str() {
-                names.push(n.to_string());
+            if let Some(name) = entry.file_name().to_str() {
+                names.push(name.replace(SUBFOLDER_MARK, "/"));
             }
         }
     }
@@ -83,41 +71,26 @@ pub fn list_texture_names(category_dir: &Path) -> Result<Vec<String>, AppError> 
     Ok(names)
 }
 
-/// Converte uma textura do formato antigo (um PNG solto) para o formato
-/// novo: pasta com uma unica camada "Base" + manifesto + composite.
-/// No-op se a textura ja estiver no formato novo (ou nunca ter existido).
-pub fn migrate_legacy_texture(category_dir: &Path, name: &str) -> Result<(), AppError> {
-    let legacy_path = legacy_texture_path(category_dir, name);
-    if !legacy_path.exists() {
-        return Ok(());
+/// PNGs soltos na pasta da categoria: texturas do formato antigo, ou
+/// arquivos que o usuario copiou para la.
+pub fn list_loose_pngs(category_dir: &Path) -> Result<Vec<PathBuf>, AppError> {
+    if !category_dir.exists() {
+        return Ok(Vec::new());
     }
-
-    let img = image::open(&legacy_path)?.to_rgba8();
-    let (width, height) = img.dimensions();
-    let pixels = img.into_raw();
-
-    let dir = texture_dir(category_dir, name);
-    let layer_id = uuid::Uuid::new_v4().to_string();
-
-    fs::create_dir_all(layers_folder(&dir))?;
-    write_layer_png(&dir, &layer_id, width, height, &pixels)?;
-    write_composite_png(&dir, width, height, &pixels)?;
-
-    let manifest = LayerManifest {
-        width,
-        height,
-        active_layer_id: layer_id.clone(),
-        layers: vec![LayerMeta {
-            id: layer_id,
-            name: "Base".to_string(),
-            visible: true,
-            opacity: 100,
-        }],
-    };
-    write_manifest(&dir, &manifest)?;
-
-    fs::remove_file(&legacy_path)?;
-    Ok(())
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(category_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let is_png = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(PNG_EXTENSION));
+        if is_png && entry.file_type()?.is_file() {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    Ok(paths)
 }
 
 pub fn read_manifest(texture_dir: &Path) -> Result<LayerManifest, AppError> {
@@ -126,26 +99,18 @@ pub fn read_manifest(texture_dir: &Path) -> Result<LayerManifest, AppError> {
 }
 
 pub fn write_manifest(texture_dir: &Path, manifest: &LayerManifest) -> Result<(), AppError> {
-    let raw = serde_json::to_string_pretty(manifest)?;
-    let path = manifest_path(texture_dir);
-    let tmp_path = path.with_extension("tmp");
-    fs::write(&tmp_path, raw)?;
-    fs::rename(&tmp_path, &path)?;
-    Ok(())
+    write_json_atomic(&manifest_path(texture_dir), manifest)
 }
 
-pub fn read_layer_pixels(texture_dir: &Path, layer_id: &str) -> Result<Vec<u8>, AppError> {
-    let img = image::open(layer_png_path(texture_dir, layer_id))?.to_rgba8();
-    Ok(img.into_raw())
+/// Le os pixels de uma camada no tamanho do manifesto. Se o PNG tiver outro
+/// tamanho (redimensionamento interrompido), recorta ou completa com
+/// transparente em vez de impedir a textura de abrir.
+pub fn read_layer_pixels(texture_dir: &Path, layer_id: &str, width: u32, height: u32) -> Result<Vec<u8>, AppError> {
+    let image = image::open(layer_png_path(texture_dir, layer_id))?.to_rgba8();
+    Ok(fit_canvas(image, width, height).into_raw())
 }
 
-pub fn write_layer_png(
-    texture_dir: &Path,
-    layer_id: &str,
-    width: u32,
-    height: u32,
-    pixels: &[u8],
-) -> Result<(), AppError> {
+pub fn write_layer_png(texture_dir: &Path, layer_id: &str, width: u32, height: u32, pixels: &[u8]) -> Result<(), AppError> {
     write_rgba_png(&layer_png_path(texture_dir, layer_id), width, height, pixels)
 }
 
@@ -153,70 +118,56 @@ pub fn write_composite_png(texture_dir: &Path, width: u32, height: u32, pixels: 
     write_rgba_png(&composite_path(texture_dir), width, height, pixels)
 }
 
-pub fn delete_texture_dir(texture_dir: &Path) -> Result<(), AppError> {
-    if texture_dir.exists() {
-        fs::remove_dir_all(texture_dir)?;
+/// Apaga da pasta `layers` os PNGs que nao pertencem mais a textura.
+pub fn remove_orphan_layers(texture_dir: &Path, layer_ids: &[&str]) -> Result<(), AppError> {
+    for entry in fs::read_dir(layers_folder(texture_dir))? {
+        let path = entry?.path();
+        let is_png = path.extension().and_then(|ext| ext.to_str()) == Some(PNG_EXTENSION);
+        let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+        if is_png && uuid::Uuid::parse_str(stem).is_ok() && !layer_ids.contains(&stem) {
+            fs::remove_file(&path)?;
+        }
     }
     Ok(())
 }
 
 /// Pixels transparentes para uma textura/camada nova.
 pub fn blank_pixels(width: u32, height: u32) -> Vec<u8> {
-    RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 0])).into_raw()
+    RgbaImage::new(width, height).into_raw()
 }
 
-/// Decodifica um arquivo de imagem qualquer (import) em pixels RGBA crus.
+/// Decodifica uma imagem em pixels RGBA. Le as dimensoes antes, para recusar
+/// uma imagem grande demais sem carrega-la inteira na memoria.
 pub fn read_image_as_pixels(source: &Path) -> Result<(u32, u32, Vec<u8>), AppError> {
-    let img = image::open(source)?.to_rgba8();
-    let (width, height) = img.dimensions();
-    Ok((width, height, img.into_raw()))
+    let (width, height) = image::image_dimensions(source)?;
+    if width > MAX_RESOLUTION || height > MAX_RESOLUTION {
+        return Err(AppError::InvalidResolution { min: 1, max: MAX_RESOLUTION, width, height });
+    }
+    Ok((width, height, image::open(source)?.to_rgba8().into_raw()))
 }
 
-/// Redimensiona a tela de UMA camada (pixels existentes ficam na mesma
-/// posicao, area nova fica transparente, area removida e recortada).
-/// Chamada uma vez por camada pelo `TextureManager::resize`.
-pub fn resize_layer_canvas(texture_dir: &Path, layer_id: &str, new_width: u32, new_height: u32) -> Result<(), AppError> {
-    let path = layer_png_path(texture_dir, layer_id);
-    let existing = image::open(&path)?.to_rgba8();
-    let mut resized = RgbaImage::from_pixel(new_width, new_height, Rgba([0, 0, 0, 0]));
-
-    let copy_width = existing.width().min(new_width);
-    let copy_height = existing.height().min(new_height);
-    for y in 0..copy_height {
-        for x in 0..copy_width {
-            resized.put_pixel(x, y, *existing.get_pixel(x, y));
+/// Muda o tamanho da tela mantendo os pixels ancorados no canto superior
+/// esquerdo: area nova fica transparente, area removida e recortada.
+pub fn fit_canvas(image: RgbaImage, width: u32, height: u32) -> RgbaImage {
+    if image.dimensions() == (width, height) {
+        return image;
+    }
+    let mut fitted = RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 0]));
+    for y in 0..image.height().min(height) {
+        for x in 0..image.width().min(width) {
+            fitted.put_pixel(x, y, *image.get_pixel(x, y));
         }
     }
-
-    let tmp_path = path.with_extension("tmp");
-    resized.save_with_format(&tmp_path, image::ImageFormat::Png)?;
-    fs::rename(&tmp_path, &path)?;
-    Ok(())
+    fitted
 }
 
-/// Copia o PNG composto (resultado final achatado) de uma textura para um
-/// destino qualquer escolhido pelo usuario (Exportar) - nao mexe em nada
-/// do projeto, so le o composite e grava uma copia fora da pasta do projeto.
-pub fn copy_composite_to(texture_dir: &Path, destination: &Path) -> Result<(), AppError> {
-    fs::copy(composite_path(texture_dir), destination)?;
-    Ok(())
-}
-
-/// Grava pixels RGBA crus como PNG, de forma atomica (arquivo temporario
-/// + rename). Reaproveitado por camadas individuais e pelo composite.
 fn write_rgba_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), AppError> {
-    let expected_len = (width as usize) * (height as usize) * 4;
-    if pixels.len() != expected_len {
-        return Err(AppError::PixelDataSizeMismatch {
-            expected: expected_len,
-            received: pixels.len(),
-        });
+    let expected = (width as usize) * (height as usize) * 4;
+    if pixels.len() != expected {
+        return Err(AppError::PixelDataSizeMismatch { expected, received: pixels.len() });
     }
-
     let image = RgbaImage::from_raw(width, height, pixels.to_vec()).ok_or(AppError::ImageBuildFailed)?;
-
-    let tmp_path = path.with_extension("tmp");
-    image.save_with_format(&tmp_path, image::ImageFormat::Png)?;
-    fs::rename(&tmp_path, path)?;
-    Ok(())
+    let mut buffer = Cursor::new(Vec::new());
+    image.write_to(&mut buffer, image::ImageFormat::Png)?;
+    write_bytes_atomic(path, buffer.get_ref())
 }

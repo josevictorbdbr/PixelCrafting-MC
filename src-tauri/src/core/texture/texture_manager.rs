@@ -1,234 +1,197 @@
+use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::core::project::DEFAULT_CATEGORIES;
 use crate::core::validation;
 
-use super::super::error::{AppError, EntityKind};
+use super::super::error::AppError;
+use super::super::fs_utils::move_to_trash;
+use super::super::minecraft::{self, McVersion};
+use super::composite::composite_pixels;
 use super::filesystem;
 use super::texture_model::{
-    default_resolution_for_category, LayerData, LayerInput, LayerManifest, LayerMeta,
-    TextureLayers, TextureSummary, MAX_LAYERS, MAX_RESOLUTION, MIN_RESOLUTION,
+    LayerData, LayerManifest, LayerMeta, TextureLayers, TextureList,
+    TextureOption, TextureSummary, MAX_LAYERS, MAX_RESOLUTION, MIN_RESOLUTION,
 };
+
+fn check_size(min: u32, width: u32, height: u32) -> Result<(), AppError> {
+    let allowed = min..=MAX_RESOLUTION;
+    if allowed.contains(&width) && allowed.contains(&height) {
+        return Ok(());
+    }
+    Err(AppError::InvalidResolution { min, max: MAX_RESOLUTION, width, height })
+}
 
 /// Ponto unico de acesso a texturas em disco. Recebe sempre a pasta do
 /// projeto ja resolvida - fica livre do Tauri e testavel isoladamente.
 pub struct TextureManager;
 
 impl TextureManager {
-    /// Lista todas as texturas do projeto, em todas as categorias. O
-    /// `path` de cada uma aponta pro PNG composto (miniatura), nunca
-    /// pra uma camada especifica.
-    pub fn list(project_dir: &Path) -> Result<Vec<TextureSummary>, AppError> {
-        let mut all = Vec::new();
+    /// Lista as texturas de todas as categorias. PNGs soltos viram texturas
+    /// no caminho; os que nao puderem sao devolvidos em `skipped_files` e
+    /// ficam no disco como estavam.
+    pub fn list(project_dir: &Path) -> Result<TextureList, AppError> {
+        let mut textures = Vec::new();
+        let mut skipped_files = Vec::new();
+
         for category in DEFAULT_CATEGORIES {
             let dir = filesystem::category_dir(project_dir, category);
+            for path in filesystem::list_loose_pngs(&dir)? {
+                if let Err(err) = Self::adopt_loose_png(&dir, &path) {
+                    log::warn!("PNG solto ignorado ({path:?}): {err}");
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    skipped_files.push(format!("{category}/{file}"));
+                }
+            }
             for name in filesystem::list_texture_names(&dir)? {
-                let texture_dir = filesystem::texture_dir(&dir, &name);
-                all.push(TextureSummary {
-                    name,
-                    category: category.to_string(),
-                    path: filesystem::composite_path(&texture_dir).to_string_lossy().to_string(),
-                });
+                textures.push(Self::summary(&dir, category, &name));
             }
         }
-        Ok(all)
+        Ok(TextureList { textures, skipped_files })
     }
 
-    /// Cria uma textura nova (transparente) com uma unica camada "Base" -
-    /// resolucao inicial depende da categoria (armadura: 64x32, demais: 16x16).
-    pub fn create(project_dir: &Path, category: &str, name: &str) -> Result<TextureSummary, AppError> {
-        let category_dir = Self::validated_category_dir(project_dir, category, name)?;
-        let (width, height) = default_resolution_for_category(category);
-        let pixels = filesystem::blank_pixels(width, height);
-        Self::create_texture_folder(&category_dir, name, width, height, &pixels)?;
-
-        Ok(TextureSummary {
-            name: name.to_string(),
-            category: category.to_string(),
-            path: filesystem::composite_path(&filesystem::texture_dir(&category_dir, name))
-                .to_string_lossy()
-                .to_string(),
-        })
-    }
-
-    /// Importa um arquivo de imagem existente para dentro de uma
-    /// categoria, como uma textura nova de camada unica "Base".
-    pub fn import(project_dir: &Path, category: &str, source_path: &str) -> Result<TextureSummary, AppError> {
-        let source = PathBuf::from(source_path);
-        let name = source
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or(AppError::InvalidFileName)?
-            .to_string();
-
-        let category_dir = Self::validated_category_dir(project_dir, category, &name)?;
-        let (width, height, pixels) = filesystem::read_image_as_pixels(&source)?;
-        Self::create_texture_folder(&category_dir, &name, width, height, &pixels)?;
-
-        let path = filesystem::composite_path(&filesystem::texture_dir(&category_dir, &name))
-            .to_string_lossy()
-            .to_string();
-
-        Ok(TextureSummary {
-            name,
-            category: category.to_string(),
-            path,
-        })
-    }
-
-    /// Le todas as camadas (com pixels) de uma textura, para o Editor
-    /// carregar. Migra automaticamente do formato antigo, se necessario.
-    pub fn load_layers(project_dir: &Path, category: &str, name: &str) -> Result<TextureLayers, AppError> {
-        let category_dir = Self::checked_category_dir(project_dir, category)?;
-        filesystem::migrate_legacy_texture(&category_dir, name)?;
-
-        let texture_dir = filesystem::texture_dir(&category_dir, name);
-        if !texture_dir.exists() {
-            return Err(AppError::TextureNotFound {
-                name: name.to_string(),
-                category: category.to_string(),
-            });
-        }
-
-        let manifest = filesystem::read_manifest(&texture_dir)?;
-        let mut layers = Vec::with_capacity(manifest.layers.len());
-        for meta in &manifest.layers {
-            let pixels = filesystem::read_layer_pixels(&texture_dir, &meta.id)?;
-            layers.push(LayerData {
-                id: meta.id.clone(),
-                name: meta.name.clone(),
-                visible: meta.visible,
-                opacity: meta.opacity,
-                pixels,
-            });
-        }
-
-        Ok(TextureLayers {
-            width: manifest.width,
-            height: manifest.height,
-            active_layer_id: manifest.active_layer_id,
-            layers,
-        })
-    }
-
-    /// Grava o estado completo das camadas de volta no disco (autosave e
-    /// operacoes estruturais como add/remover/reordenar camada - tudo
-    /// isso acontece em memoria no Editor e chega aqui como uma unica
-    /// lista completa, igual ao autosave normal de pixels).
-    pub fn save_layers(
+    /// Cria uma textura nova (transparente) com uma unica camada "Base".
+    pub fn create(
         project_dir: &Path,
         category: &str,
         name: &str,
         width: u32,
         height: u32,
-        active_layer_id: &str,
-        layers: &[LayerInput],
-    ) -> Result<(), AppError> {
-        let category_dir = Self::checked_category_dir(project_dir, category)?;
-        let texture_dir = filesystem::texture_dir(&category_dir, name);
-        if !texture_dir.exists() {
-            return Err(AppError::TextureNotFound {
-                name: name.to_string(),
-                category: category.to_string(),
-            });
-        }
-        Self::write_layers_to_disk(&texture_dir, width, height, active_layer_id, layers)
+    ) -> Result<TextureSummary, AppError> {
+        check_size(1, width, height)?;
+        let dir = Self::dir_for_new_texture(project_dir, category, name)?;
+        let pixels = filesystem::blank_pixels(width, height);
+        Self::write_texture(&filesystem::texture_dir(&dir, name), &Self::single_layer(width, height, pixels))?;
+        Ok(Self::summary(&dir, category, name))
     }
 
-    /// "Salvar como": grava as camadas atuais do Editor como uma textura
-    /// NOVA (nome/categoria escolhidos pelo usuario) - reusa a mesma
-    /// validacao de nome/categoria do `create`.
+    /// Nomes de textura do jogo que podem ser usados em uma categoria.
+    pub fn list_options(
+        project_dir: &Path,
+        category: &str,
+        version: &McVersion,
+    ) -> Result<Vec<TextureOption>, AppError> {
+        let used: HashSet<String> =
+            filesystem::list_texture_names(&Self::checked_category_dir(project_dir, category)?)?.into_iter().collect();
+        Ok(minecraft::list_textures(category, version)
+            .into_iter()
+            .map(|(name, (width, height))| TextureOption { exists: used.contains(&name), name, width, height })
+            .collect())
+    }
+
+    /// Importa uma imagem como textura nova de camada unica.
+    pub fn import(project_dir: &Path, category: &str, source: &Path, name: &str) -> Result<TextureSummary, AppError> {
+        let dir = Self::dir_for_new_texture(project_dir, category, name)?;
+        let (width, height, pixels) = filesystem::read_image_as_pixels(source)?;
+        Self::write_texture(&filesystem::texture_dir(&dir, name), &Self::single_layer(width, height, pixels))?;
+        Ok(Self::summary(&dir, category, name))
+    }
+
+    /// Le todas as camadas (com pixels) de uma textura.
+    pub fn load_layers(project_dir: &Path, category: &str, name: &str) -> Result<TextureLayers, AppError> {
+        Self::read_texture(&Self::existing_texture_dir(project_dir, category, name)?)
+    }
+
+    /// Grava o estado completo das camadas enviado pelo Editor.
+    pub fn save_layers(project_dir: &Path, category: &str, name: &str, texture: &TextureLayers) -> Result<(), AppError> {
+        Self::write_texture(&Self::existing_texture_dir(project_dir, category, name)?, texture)
+    }
+
+    /// "Salvar como": grava as camadas do Editor em uma textura nova.
     pub fn save_layers_as(
         project_dir: &Path,
         category: &str,
         name: &str,
+        texture: &TextureLayers,
+    ) -> Result<TextureSummary, AppError> {
+        let dir = Self::dir_for_new_texture(project_dir, category, name)?;
+        Self::write_texture(&filesystem::texture_dir(&dir, name), texture)?;
+        Ok(Self::summary(&dir, category, name))
+    }
+
+    /// Redimensiona a tela de uma textura, em todas as camadas.
+    pub fn resize(
+        project_dir: &Path,
+        category: &str,
+        name: &str,
         width: u32,
         height: u32,
-        active_layer_id: &str,
-        layers: &[LayerInput],
     ) -> Result<TextureSummary, AppError> {
-        let category_dir = Self::validated_category_dir(project_dir, category, name)?;
-        let texture_dir = filesystem::texture_dir(&category_dir, name);
-        Self::write_layers_to_disk(&texture_dir, width, height, active_layer_id, layers)?;
+        check_size(MIN_RESOLUTION, width, height)?;
 
-        Ok(TextureSummary {
-            name: name.to_string(),
-            category: category.to_string(),
-            path: filesystem::composite_path(&texture_dir).to_string_lossy().to_string(),
-        })
+        let texture_dir = Self::existing_texture_dir(project_dir, category, name)?;
+        let mut texture = Self::read_texture(&texture_dir)?;
+        for layer in &mut texture.layers {
+            let pixels = std::mem::take(&mut layer.pixels);
+            let image = image::RgbaImage::from_raw(texture.width, texture.height, pixels)
+                .ok_or(AppError::ImageBuildFailed)?;
+            layer.pixels = filesystem::fit_canvas(image, width, height).into_raw();
+        }
+        texture.width = width;
+        texture.height = height;
+        Self::write_texture(&texture_dir, &texture)?;
+        Ok(Self::summary(&filesystem::category_dir(project_dir, category), category, name))
     }
 
-    /// Redimensiona a tela de uma textura existente (16 a 1024 em cada
-    /// eixo) - aplica em TODAS as camadas (mesma ancoragem/recorte de
-    /// antes), depois regrava manifesto e composite.
-    pub fn resize(project_dir: &Path, category: &str, name: &str, new_width: u32, new_height: u32) -> Result<TextureSummary, AppError> {
-        let category_dir = Self::checked_category_dir(project_dir, category)?;
-        if !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&new_width)
-            || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&new_height)
-        {
-            return Err(AppError::InvalidResolution {
-                min: MIN_RESOLUTION,
-                max: MAX_RESOLUTION,
-                width: new_width,
-                height: new_height,
-            });
+    /// Renomeia uma textura e/ou muda a categoria dela.
+    pub fn rename(
+        project_dir: &Path,
+        category: &str,
+        name: &str,
+        new_category: &str,
+        new_name: &str,
+    ) -> Result<TextureSummary, AppError> {
+        let source = Self::existing_texture_dir(project_dir, category, name)?;
+        let target_dir = Self::checked_category_dir(project_dir, new_category)?;
+        let same_category = category == new_category;
+        if !(same_category && name == new_name) {
+            let existing: Vec<String> = Self::lowercase_names(&target_dir)?
+                .into_iter()
+                .filter(|other| !(same_category && *other == name.to_lowercase()))
+                .collect();
+            validation::validate_texture_name(new_name, &existing)?;
+            fs::create_dir_all(&target_dir)?;
+            fs::rename(source, filesystem::texture_dir(&target_dir, new_name))?;
         }
-
-        let texture_dir = filesystem::texture_dir(&category_dir, name);
-        let mut manifest = filesystem::read_manifest(&texture_dir)?;
-
-        for meta in &manifest.layers {
-            filesystem::resize_layer_canvas(&texture_dir, &meta.id, new_width, new_height)?;
-        }
-        manifest.width = new_width;
-        manifest.height = new_height;
-        filesystem::write_manifest(&texture_dir, &manifest)?;
-        Self::regenerate_composite(&texture_dir, &manifest)?;
-
-        Ok(TextureSummary {
-            name: name.to_string(),
-            category: category.to_string(),
-            path: filesystem::composite_path(&texture_dir).to_string_lossy().to_string(),
-        })
+        Ok(Self::summary(&target_dir, new_category, new_name))
     }
 
-    /// Remove uma textura (pasta completa: manifesto + camadas + composite).
+    /// Envia uma textura para a Lixeira.
     pub fn delete(project_dir: &Path, category: &str, name: &str) -> Result<(), AppError> {
-        let category_dir = Self::checked_category_dir(project_dir, category)?;
-        let texture_dir = filesystem::texture_dir(&category_dir, name);
-        if !texture_dir.exists() {
-            return Err(AppError::TextureNotFound {
-                name: name.to_string(),
-                category: category.to_string(),
-            });
-        }
-        filesystem::delete_texture_dir(&texture_dir)
+        move_to_trash(&Self::existing_texture_dir(project_dir, category, name)?)
     }
 
-    /// Exporta o PNG final (composto) de uma textura para um caminho
-    /// qualquer escolhido pelo usuario (fora da pasta do projeto) - so
-    /// copia o arquivo, nao altera nada do projeto. `destination_path`
-    /// ja vem completo (pasta + nome escolhidos no dialog nativo do
-    /// frontend).
-    pub fn export(project_dir: &Path, category: &str, name: &str, destination_path: &str) -> Result<(), AppError> {
-        let category_dir = Self::checked_category_dir(project_dir, category)?;
-        filesystem::migrate_legacy_texture(&category_dir, name)?;
+    /// Copia o PNG final de uma textura para fora do projeto.
+    pub fn export(project_dir: &Path, category: &str, name: &str, destination: &Path) -> Result<(), AppError> {
+        fs::write(destination, Self::composite_png(project_dir, category, name)?)?;
+        Ok(())
+    }
 
-        let texture_dir = filesystem::texture_dir(&category_dir, name);
-        if !texture_dir.exists() {
-            return Err(AppError::TextureNotFound {
-                name: name.to_string(),
-                category: category.to_string(),
-            });
+    /// Bytes do PNG composto. Se o arquivo nao existir, e refeito a partir
+    /// das camadas.
+    pub fn composite_png(project_dir: &Path, category: &str, name: &str) -> Result<Vec<u8>, AppError> {
+        let texture_dir = Self::existing_texture_dir(project_dir, category, name)?;
+        let path = filesystem::composite_path(&texture_dir);
+        if !path.exists() {
+            Self::write_composite(&texture_dir, &Self::read_texture(&texture_dir)?)?;
         }
-
-        filesystem::copy_composite_to(&texture_dir, Path::new(destination_path))
+        Ok(fs::read(path)?)
     }
 
     /// Tamanho em bytes de um arquivo no disco - usado antes de importar.
     pub fn file_size_bytes(path: &str) -> Result<u64, AppError> {
-        let metadata = std::fs::metadata(path)?;
-        Ok(metadata.len())
+        Ok(fs::metadata(path)?.len())
+    }
+
+    fn summary(category_dir: &Path, category: &str, name: &str) -> TextureSummary {
+        let texture_dir = filesystem::texture_dir(category_dir, name);
+        TextureSummary {
+            name: name.to_string(),
+            category: category.to_string(),
+            path: filesystem::composite_path(&texture_dir).to_string_lossy().to_string(),
+            version: filesystem::composite_version(&texture_dir),
+        }
     }
 
     fn checked_category_dir(project_dir: &Path, category: &str) -> Result<PathBuf, AppError> {
@@ -238,130 +201,118 @@ impl TextureManager {
         Ok(filesystem::category_dir(project_dir, category))
     }
 
-    /// Valida a categoria e o nome (vazio/espacos/caracteres invalidos/
-    /// duplicado dentro da categoria) e devolve a pasta da categoria.
-    fn validated_category_dir(project_dir: &Path, category: &str, name: &str) -> Result<PathBuf, AppError> {
+    /// Localiza uma textura existente. A comparacao com a listagem garante
+    /// que o nome nunca vira um caminho para fora da categoria.
+    fn existing_texture_dir(project_dir: &Path, category: &str, name: &str) -> Result<PathBuf, AppError> {
         let dir = Self::checked_category_dir(project_dir, category)?;
-        let existing: Vec<String> = filesystem::list_texture_names(&dir)?
-            .iter()
-            .map(|n| n.to_lowercase())
-            .collect();
+        if !filesystem::list_texture_names(&dir)?.iter().any(|existing| existing == name) {
+            return Err(AppError::TextureNotFound { name: name.to_string(), category: category.to_string() });
+        }
+        Ok(filesystem::texture_dir(&dir, name))
+    }
 
-        validation::validate_name(name, &existing, EntityKind::Texture)?;
+    /// Valida categoria e nome de uma textura nova e devolve a pasta da categoria.
+    fn dir_for_new_texture(project_dir: &Path, category: &str, name: &str) -> Result<PathBuf, AppError> {
+        let dir = Self::checked_category_dir(project_dir, category)?;
+        validation::validate_texture_name(name, &Self::lowercase_names(&dir)?)?;
         Ok(dir)
     }
 
-    /// Cria a pasta de uma textura nova com uma unica camada "Base".
-    fn create_texture_folder(category_dir: &Path, name: &str, width: u32, height: u32, pixels: &[u8]) -> Result<(), AppError> {
-        let texture_dir = filesystem::texture_dir(category_dir, name);
-        let layer_id = uuid::Uuid::new_v4().to_string();
-
-        std::fs::create_dir_all(filesystem::layers_folder(&texture_dir))?;
-        filesystem::write_layer_png(&texture_dir, &layer_id, width, height, pixels)?;
-        filesystem::write_composite_png(&texture_dir, width, height, pixels)?;
-
-        let manifest = LayerManifest {
-            width,
-            height,
-            active_layer_id: layer_id.clone(),
-            layers: vec![LayerMeta {
-                id: layer_id,
-                name: "Base".to_string(),
-                visible: true,
-                opacity: 100,
-            }],
-        };
-        filesystem::write_manifest(&texture_dir, &manifest)
+    fn lowercase_names(category_dir: &Path) -> Result<Vec<String>, AppError> {
+        let names = filesystem::list_texture_names(category_dir)?;
+        Ok(names.iter().map(|name| name.to_lowercase()).collect())
     }
 
-    /// Valida e persiste a lista de camadas enviada pelo Editor: regrava
-    /// cada PNG de camada, o manifesto e a miniatura composta.
-    fn write_layers_to_disk(
-        texture_dir: &Path,
-        width: u32,
-        height: u32,
-        active_layer_id: &str,
-        layers: &[LayerInput],
-    ) -> Result<(), AppError> {
-        if layers.is_empty() {
-            return Err(AppError::EmptyLayerList);
-        }
-        if layers.len() > MAX_LAYERS {
-            return Err(AppError::LayerLimitReached { max: MAX_LAYERS });
-        }
-
-        std::fs::create_dir_all(filesystem::layers_folder(texture_dir))?;
-
-        let mut metas = Vec::with_capacity(layers.len());
-        for layer in layers {
-            filesystem::write_layer_png(texture_dir, &layer.id, width, height, &layer.pixels)?;
-            metas.push(LayerMeta {
-                id: layer.id.clone(),
-                name: layer.name.clone(),
-                visible: layer.visible,
-                opacity: layer.opacity,
+    /// Transforma um PNG solto em textura e apaga o arquivo original.
+    fn adopt_loose_png(category_dir: &Path, path: &Path) -> Result<(), AppError> {
+        let name = path.file_stem().and_then(|stem| stem.to_str()).ok_or(AppError::InvalidFileName)?;
+        let texture_dir = filesystem::texture_dir(category_dir, name);
+        if texture_dir.exists() {
+            return Err(AppError::AlreadyExists {
+                entity: super::super::error::EntityKind::Texture,
+                name: name.to_string(),
             });
         }
+        let (width, height, pixels) = filesystem::read_image_as_pixels(path)?;
+        Self::write_texture(&texture_dir, &Self::single_layer(width, height, pixels))?;
+        fs::remove_file(path)?;
+        Ok(())
+    }
 
-        let manifest = LayerManifest {
+    fn single_layer(width: u32, height: u32, pixels: Vec<u8>) -> TextureLayers {
+        let id = uuid::Uuid::new_v4().to_string();
+        TextureLayers {
             width,
             height,
-            active_layer_id: active_layer_id.to_string(),
-            layers: metas,
-        };
-        filesystem::write_manifest(texture_dir, &manifest)?;
-
-        let entries: Vec<(bool, u8, &[u8])> = layers.iter().map(|l| (l.visible, l.opacity, l.pixels.as_slice())).collect();
-        let composite = Self::composite_pixels(width, height, &entries);
-        filesystem::write_composite_png(texture_dir, width, height, &composite)
+            active_layer_id: id.clone(),
+            layers: vec![LayerData {
+                meta: LayerMeta { id, name: "Base".to_string(), visible: true, opacity: 100 },
+                pixels,
+            }],
+        }
     }
 
-    /// Reconstroi o composite lendo as camadas de volta do disco (usado
-    /// pelo `resize`, onde os pixels ja foram regravados por camada).
-    fn regenerate_composite(texture_dir: &Path, manifest: &LayerManifest) -> Result<(), AppError> {
-        let mut buffers = Vec::with_capacity(manifest.layers.len());
-        for meta in &manifest.layers {
-            buffers.push(filesystem::read_layer_pixels(texture_dir, &meta.id)?);
-        }
-        let entries: Vec<(bool, u8, &[u8])> = manifest
+    fn read_texture(texture_dir: &Path) -> Result<TextureLayers, AppError> {
+        let manifest = filesystem::read_manifest(texture_dir)?;
+        let layers = manifest
             .layers
-            .iter()
-            .zip(buffers.iter())
-            .map(|(meta, buf)| (meta.visible, meta.opacity, buf.as_slice()))
-            .collect();
-        let composite = Self::composite_pixels(manifest.width, manifest.height, &entries);
-        filesystem::write_composite_png(texture_dir, manifest.width, manifest.height, &composite)
+            .into_iter()
+            .map(|meta| {
+                let pixels = filesystem::read_layer_pixels(texture_dir, &meta.id, manifest.width, manifest.height)?;
+                Ok(LayerData { meta, pixels })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+
+        Ok(TextureLayers {
+            width: manifest.width,
+            height: manifest.height,
+            active_layer_id: manifest.active_layer_id,
+            layers,
+        })
     }
 
-    /// Compoe camadas visiveis em uma unica imagem (alpha-over classico).
-    /// `layers[0]` e sempre a camada do topo - por isso percorre a lista
-    /// de tras para frente (do fundo pro topo) ao desenhar.
-    fn composite_pixels(width: u32, height: u32, layers: &[(bool, u8, &[u8])]) -> Vec<u8> {
-        let pixel_count = (width as usize) * (height as usize);
-        let mut out = vec![0u8; pixel_count * 4];
-
-        for &(visible, opacity, pixels) in layers.iter().rev() {
-            if !visible || opacity == 0 {
-                continue;
-            }
-            let factor = opacity as f32 / 100.0;
-            for i in 0..pixel_count {
-                let si = i * 4;
-                let sa = (pixels[si + 3] as f32 / 255.0) * factor;
-                if sa <= 0.0 {
-                    continue;
-                }
-                let da = out[si + 3] as f32 / 255.0;
-                let out_a = sa + da * (1.0 - sa);
-                if out_a <= 0.0001 {
-                    continue;
-                }
-                out[si] = ((pixels[si] as f32 * sa + out[si] as f32 * da * (1.0 - sa)) / out_a) as u8;
-                out[si + 1] = ((pixels[si + 1] as f32 * sa + out[si + 1] as f32 * da * (1.0 - sa)) / out_a) as u8;
-                out[si + 2] = ((pixels[si + 2] as f32 * sa + out[si + 2] as f32 * da * (1.0 - sa)) / out_a) as u8;
-                out[si + 3] = (out_a * 255.0) as u8;
-            }
+    /// Grava uma textura inteira. A ordem importa: o manifesto so e trocado
+    /// depois que todas as camadas dele estao no disco, e as camadas antigas
+    /// so sao apagadas depois do manifesto novo.
+    fn write_texture(texture_dir: &Path, texture: &TextureLayers) -> Result<(), AppError> {
+        if texture.layers.is_empty() {
+            return Err(AppError::EmptyLayerList);
         }
-        out
+        if texture.layers.len() > MAX_LAYERS {
+            return Err(AppError::LayerLimitReached { max: MAX_LAYERS });
+        }
+        if texture.layers.iter().any(|layer| uuid::Uuid::parse_str(&layer.meta.id).is_err()) {
+            return Err(AppError::InvalidUuid);
+        }
+
+        fs::create_dir_all(filesystem::layers_folder(texture_dir))?;
+        for layer in &texture.layers {
+            filesystem::write_layer_png(texture_dir, &layer.meta.id, texture.width, texture.height, &layer.pixels)?;
+        }
+        filesystem::write_manifest(
+            texture_dir,
+            &LayerManifest {
+                width: texture.width,
+                height: texture.height,
+                active_layer_id: texture.active_layer_id.clone(),
+                layers: texture.layers.iter().map(|layer| layer.meta.clone()).collect(),
+            },
+        )?;
+        Self::write_composite(texture_dir, texture)?;
+
+        let layer_ids: Vec<&str> = texture.layers.iter().map(|layer| layer.meta.id.as_str()).collect();
+        if let Err(err) = filesystem::remove_orphan_layers(texture_dir, &layer_ids) {
+            log::warn!("Falha ao limpar camadas antigas ({texture_dir:?}): {err}");
+        }
+        Ok(())
+    }
+
+    fn write_composite(texture_dir: &Path, texture: &TextureLayers) -> Result<(), AppError> {
+        let pixels = composite_pixels(texture.width, texture.height, &texture.layers);
+        filesystem::write_composite_png(texture_dir, texture.width, texture.height, &pixels)
     }
 }
+
+#[cfg(test)]
+#[path = "texture_manager_tests.rs"]
+mod tests;

@@ -1,12 +1,12 @@
 [package]
 name = "PixelCrafting_MC"
-version = "1.1.0"
+version = "1.2.0"
 description = "Pixel Crafting MC - Pixel Art Editor focused on helping Minecraft texture creation for begginers"
 authors = ["you"]
 license = ""
 repository = ""
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.88"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -31,3 +31,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # So o backend de deflate - nao precisamos de bzip2/zstd/aes para gerar
 # resource packs (mantem o binario leve, alinhado ao objetivo do projeto).
 zip = { version = "2", default-features = false, features = ["deflate"] }
+trash = "5"
+
+[dev-dependencies]
+tempfile = "3"
